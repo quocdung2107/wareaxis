@@ -20,6 +20,7 @@ import {
   listMyDrivers,
   listMyVehicles,
   listMyWarehouses,
+  listReviewsForAccounts,
   listVehiclesByIds,
   listVisibleBids,
   placeBid,
@@ -33,9 +34,10 @@ import {
   type AcctLoad,
   type DiscoverLoad,
   type FreightBid,
+  type FreightReview,
 } from '../../shared/supabase/freightAccount'
 import { listGroupOrders, listMyGroups, type GroupOrderLite } from '../../shared/supabase/freight'
-import { LOAD_STATUS_LABELS, LOAD_VISIBILITY_LABELS, validateLoadInput, type LoadVisibility } from '../../domain/freight/load'
+import { LOAD_VISIBILITY_LABELS, validateLoadInput, type LoadVisibility } from '../../domain/freight/load'
 import {
   BID_CLOSED_REASON_LABELS,
   BID_STATUS_LABELS,
@@ -46,14 +48,34 @@ import {
   validateBidInput,
 } from '../../domain/freight/bid'
 import { linkedAccountIds } from '../../domain/freight/account'
-import { SelfDeclaredNote, fmtDateTime, fmtMoney, isoToLocal, localToIso, numOrNull, strOrNull, type FreightCtx } from './shared'
+import { formatRatingSummary } from '../../domain/freight/review'
+import {
+  LoadStatusChip,
+  SelfDeclaredNote,
+  fmtDateTime,
+  fmtMoney,
+  isoToLocal,
+  localToIso,
+  numOrNull,
+  strOrNull,
+  type FreightCtx,
+  type FreightEntity,
+} from './shared'
 
 const wrap = <T,>(p: Promise<T>): Promise<T> =>
   p.catch((e) => {
     throw new Error(freightAcctErrText(e))
   })
 
-export default function LoadsTab({ ctx, onGoBookings }: { ctx: FreightCtx; onGoBookings?: () => void }) {
+export default function LoadsTab({
+  ctx,
+  entity,
+  onGoBookings,
+}: {
+  ctx: FreightCtx
+  entity: FreightEntity
+  onGoBookings?: () => void
+}) {
   const [createOpen, setCreateOpen] = useState(false)
   const [fromFilter, setFromFilter] = useState('')
   const [toFilter, setToFilter] = useState('')
@@ -65,22 +87,31 @@ export default function LoadsTab({ ctx, onGoBookings }: { ctx: FreightCtx; onGoB
   const data = useLoad(
     () =>
       wrap(
-        Promise.all([
-          listMyAcctLoads(ctx.me),
-          listDiscoverLoads(),
-          listAccountDirectory({ onlyCarriers: true }),
-          listMyAccountLinks(ctx.me),
-          listMyWarehouses(ctx.me),
-          listVisibleBids(),
-          listMyVehicles(ctx.me),
-          listMyDrivers(ctx.me),
-        ]),
+        (async () => {
+          const [myLoads, discover, carriers, links, warehouses, visibleBids, myVehicles, myDrivers] =
+            await Promise.all([
+              listMyAcctLoads(ctx.me),
+              listDiscoverLoads(),
+              listAccountDirectory({ onlyCarriers: true }),
+              listMyAccountLinks(ctx.me),
+              listMyWarehouses(ctx.me),
+              listVisibleBids(),
+              listMyVehicles(ctx.me),
+              listMyDrivers(ctx.me),
+            ])
+          // Sao đánh giá của chủ tải để hiện trên thẻ feed (tham khảo,
+          // tính trực tiếp từ freight_reviews như tab Kết nối) — lỗi đọc
+          // thì bỏ qua, feed vẫn dùng được.
+          const posterIds = [...new Set(discover.map((l) => l.poster_account_id).filter((x): x is string => !!x))]
+          const reviews = await listReviewsForAccounts(posterIds).catch(() => [] as FreightReview[])
+          return { myLoads, discover, carriers, links, warehouses, visibleBids, myVehicles, myDrivers, reviews }
+        })(),
       ),
     [ctx.me],
   )
   if (data.error) return <Notice kind="error">{data.error}</Notice>
   if (!data.data) return <p className="text-slate-600">Đang tải…</p>
-  const [myLoads, discover, carriers, links, warehouses, visibleBids, myVehicles, myDrivers] = data.data
+  const { myLoads, discover, carriers, links, warehouses, visibleBids, myVehicles, myDrivers, reviews } = data.data
   const linked = linkedAccountIds(links, ctx.me)
   const others = discover.filter((l) => l.poster_account_id !== ctx.me)
   const filtered = others.filter(
@@ -105,10 +136,72 @@ export default function LoadsTab({ ctx, onGoBookings }: { ctx: FreightCtx; onGoB
   const plainLoads = filtered.filter((l) => !l.open_for_bids)
   const loadSummary = (id: string) =>
     discover.find((l) => l.id === id) ?? myLoads.find((l) => l.id === id) ?? null
+  const ratingOf = (accountId: string | null) =>
+    accountId ? formatRatingSummary(reviews.filter((r) => r.reviewee_account_id === accountId)) : null
 
   return (
     <div className="space-y-4">
-      {ctx.account.is_shipper ? (
+      {/* FEED CỘNG ĐỒNG LÀM TRUNG TÂM (UI v2): bảng tin tải đang chờ xe
+          hiện trước; phần "của tôi" theo thực thể nằm bên dưới. */}
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="text-lg font-semibold">🔍 Tìm xe — tải đang chờ xe</h3>
+          {entity === 'SHIPPER' && (
+            <span className="ml-auto">
+              <Button kind="primary" onClick={() => setCreateOpen(true)}>+ Đăng tải</Button>
+            </span>
+          )}
+        </div>
+        <SelfDeclaredNote />
+        <p className="text-slate-600">
+          Danh sách rút gọn trước khi chốt: chỉ thấy tỉnh đi/đến và khung giờ. Địa chỉ chi tiết và số điện thoại chỉ
+          hiện sau khi hai bên chốt chuyến. Tải mở chào giá thì nhà xe đặt giá trực tiếp; các tải còn lại chờ chủ
+          hàng chỉ định.
+        </p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Lọc tỉnh lấy">
+            <input className={inputClass} value={fromFilter} onChange={(e) => setFromFilter(e.target.value)} />
+          </Field>
+          <Field label="Lọc tỉnh giao">
+            <input className={inputClass} value={toFilter} onChange={(e) => setToFilter(e.target.value)} />
+          </Field>
+        </div>
+        {filtered.length === 0 && <p className="text-slate-600">Chưa có tải nào đang mở mà tài khoản bạn thấy được.</p>}
+        {openBidLoads.length > 0 && (
+          <>
+            <h4 className="font-semibold text-slate-700">Đang mở chào giá</h4>
+            {openBidLoads.map((l) => (
+              <DiscoverRow key={l.id} load={l} directedToMe={l.visibility === 'DIRECT'} rating={ratingOf(l.poster_account_id)}>
+                {entity === 'CARRIER' ? (
+                  <BidAction
+                    load={l}
+                    existingBid={myLiveBidByLoad.get(l.id) ?? null}
+                    vehicles={myVehicles}
+                    drivers={myDrivers}
+                    onChanged={data.reload}
+                  />
+                ) : (
+                  <p className="text-slate-500">
+                    {ctx.account.is_carrier
+                      ? 'Bạn đang xem với vai Chủ hàng — chuyển sang vai Nhà xe ở trên để chào giá cho tải này.'
+                      : 'Đăng ký thêm vai trò Nhà xe trong mục Hồ sơ & Kết nối để chào giá.'}
+                  </p>
+                )}
+              </DiscoverRow>
+            ))}
+          </>
+        )}
+        {plainLoads.length > 0 && (
+          <>
+            {openBidLoads.length > 0 && <h4 className="font-semibold text-slate-700">Tải chờ chỉ định</h4>}
+            {plainLoads.map((l) => (
+              <DiscoverRow key={l.id} load={l} directedToMe={l.visibility === 'DIRECT'} rating={ratingOf(l.poster_account_id)} />
+            ))}
+          </>
+        )}
+      </section>
+
+      {entity === 'SHIPPER' && (
         <Card className="space-y-3">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-lg font-semibold">Tải của tôi</h3>
@@ -134,58 +227,9 @@ export default function LoadsTab({ ctx, onGoBookings }: { ctx: FreightCtx; onGoB
             />
           ))}
         </Card>
-      ) : (
-        <Notice>Bạn chưa đăng ký vai trò Chủ kho nên chưa đăng tải được. Bật vai trò ở tab “Đăng ký của tôi”.</Notice>
       )}
 
-      <Card className="space-y-3">
-        <h3 className="text-lg font-semibold">Tải đang tìm xe</h3>
-        <SelfDeclaredNote />
-        <p className="text-slate-600">
-          Danh sách rút gọn trước khi chốt: chỉ thấy tỉnh đi/đến và khung giờ. Địa chỉ chi tiết và số điện thoại chỉ
-          hiện sau khi hai bên chốt chuyến. Tải mở chào giá thì nhà xe đặt giá trực tiếp; các tải còn lại chờ chủ
-          hàng chỉ định.
-        </p>
-        <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Lọc tỉnh lấy">
-            <input className={inputClass} value={fromFilter} onChange={(e) => setFromFilter(e.target.value)} />
-          </Field>
-          <Field label="Lọc tỉnh giao">
-            <input className={inputClass} value={toFilter} onChange={(e) => setToFilter(e.target.value)} />
-          </Field>
-        </div>
-        {filtered.length === 0 && <p className="text-slate-600">Chưa có tải nào đang mở mà tài khoản bạn thấy được.</p>}
-        {openBidLoads.length > 0 && (
-          <>
-            <h4 className="font-semibold text-slate-700">Đang mở chào giá</h4>
-            {openBidLoads.map((l) => (
-              <DiscoverRow key={l.id} load={l} directedToMe={l.visibility === 'DIRECT'}>
-                {ctx.account.is_carrier ? (
-                  <BidAction
-                    load={l}
-                    existingBid={myLiveBidByLoad.get(l.id) ?? null}
-                    vehicles={myVehicles}
-                    drivers={myDrivers}
-                    onChanged={data.reload}
-                  />
-                ) : (
-                  <p className="text-slate-500">Bật vai trò Vận tải ở tab “Đăng ký của tôi” để đặt chào giá.</p>
-                )}
-              </DiscoverRow>
-            ))}
-          </>
-        )}
-        {plainLoads.length > 0 && (
-          <>
-            {openBidLoads.length > 0 && <h4 className="font-semibold text-slate-700">Tải chờ chỉ định</h4>}
-            {plainLoads.map((l) => (
-              <DiscoverRow key={l.id} load={l} directedToMe={l.visibility === 'DIRECT'} />
-            ))}
-          </>
-        )}
-      </Card>
-
-      {(ctx.account.is_carrier || myBids.length > 0) && (
+      {entity === 'CARRIER' && (
         <MyBidsCard bids={myBids} loadSummary={loadSummary} vehicles={myVehicles} drivers={myDrivers} onChanged={data.reload} />
       )}
 
@@ -786,11 +830,11 @@ function MyLoadCard({
   }
 
   return (
-    <div className="space-y-2 border-b border-slate-100 pb-3">
+    <div className="space-y-2 rounded-xl border border-slate-200 p-3">
       <div className="flex flex-wrap items-baseline gap-2">
         <span className="font-semibold">{load.code}</span>
         <span className="font-medium">{load.goods_desc}</span>
-        <span className="rounded bg-slate-100 px-2 py-0.5 text-sm">{LOAD_STATUS_LABELS[load.status]}</span>
+        <LoadStatusChip status={load.status} />
         <span className="text-slate-600">{LOAD_VISIBILITY_LABELS[load.visibility]}</span>
         {load.open_for_bids && (
           <span className="rounded bg-sky-100 px-2 py-0.5 text-sm font-medium text-sky-800">Đang mở chào giá</span>
@@ -1177,30 +1221,51 @@ function ShareDialog({ load, onClose, onDone }: { load: AcctLoad; onClose: () =>
   )
 }
 
+/**
+ * Thẻ bài đăng tải trên feed (UI v2, kiểu mạng xã hội): avatar chữ cái
+ * đầu + tên đơn vị + sao tham khảo; tuyến; hàng/xe cần/cửa sổ giờ; giá
+ * mong muốn; thời gian đăng. Thông tin rút gọn như discover — SĐT/địa
+ * chỉ chi tiết chỉ hiện sau khi chốt chuyến.
+ */
 function DiscoverRow({
   load,
   directedToMe,
+  rating,
   children,
 }: {
   load: DiscoverLoad
   directedToMe: boolean
+  /** Tóm tắt sao của chủ tải, tính từ freight_reviews (vd "4,5★ (3 đánh giá)"). */
+  rating?: string | null
   children?: ReactNode
 }) {
+  const posterName = load.poster_display_name ?? '—'
   return (
-    <div className="space-y-1 border-b border-slate-100 pb-3">
+    <div className="space-y-1 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <span
+          aria-hidden
+          className="flex h-9 w-9 items-center justify-center rounded-full bg-brand-50 font-semibold text-brand-700"
+        >
+          {posterName.trim().charAt(0).toUpperCase() || '?'}
+        </span>
+        <span className="font-semibold">{posterName}</span>
+        {rating && <span className="text-slate-600">★ {rating}</span>}
+        <span className="ml-auto text-sm text-slate-500">Đăng {fmtDateTime(load.created_at)}</span>
+      </div>
       <div className="flex flex-wrap items-baseline gap-2">
         <span className="font-semibold">{load.code}</span>
         <span className="font-medium">{load.goods_desc}</span>
-        <span className="rounded bg-slate-100 px-2 py-0.5 text-sm">{LOAD_STATUS_LABELS[load.status]}</span>
+        <LoadStatusChip status={load.status} />
         <span className="text-slate-600">{LOAD_VISIBILITY_LABELS[load.visibility]}</span>
         {load.open_for_bids && (
-          <span className="rounded bg-sky-100 px-2 py-0.5 text-sm font-medium text-sky-800">Đang mở chào giá</span>
+          <span className="rounded-full bg-sky-100 px-2 py-0.5 text-sm font-medium text-sky-800">Đang mở chào giá</span>
         )}
         {load.asking_price != null && <span className="text-slate-600">Giá mong muốn {fmtMoney(load.asking_price)}</span>}
         {directedToMe && <span className="font-medium text-brand-700">Được chỉ định cho bạn</span>}
       </div>
       <p className="text-slate-600">
-        Chủ hàng: {load.poster_display_name ?? '—'} · {load.pickup_province ?? '—'} → {load.delivery_province ?? '—'}
+        {load.pickup_province ?? '—'} → {load.delivery_province ?? '—'}
         {load.weight_kg ? ` · ${load.weight_kg} kg` : ''}
         {load.packages ? ` · ${load.packages} kiện` : ''}
         {load.vehicle_type_required ? ` · Cần xe: ${load.vehicle_type_required}` : ''}
@@ -1208,7 +1273,7 @@ function DiscoverRow({
         {load.expires_at ? ` · Đăng đến ${fmtDateTime(load.expires_at)}` : ''}
       </p>
       {directedToMe && (
-        <p className="text-slate-500">Nếu chủ hàng đã gửi chỉ định, chuyến chờ xác nhận nằm ở tab “Chuyến của tôi”.</p>
+        <p className="text-slate-500">Nếu chủ hàng đã gửi chỉ định, chuyến chờ xác nhận nằm ở mục “Chuyến của tôi”.</p>
       )}
       {children}
     </div>

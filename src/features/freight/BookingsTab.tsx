@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Button, Card, Field, Notice, inputClass, useLoad } from '../../shared/ui/ui'
+import { Button, Field, Notice, inputClass, useLoad } from '../../shared/ui/ui'
 import { FormDialog } from '../../shared/ui/FormDialog'
 import { confirmDialog, promptText } from '../../shared/ui/Dialog'
 import {
@@ -50,15 +50,30 @@ import { getLoadById, listBookingEvents, type BookingEvent, type FreightLoad } f
 import {
   BOOKING_STATUS_LABELS,
   bookingActionsFor,
+  bookingFilterGroup,
   canCompleteBooking,
   completionBlockReason,
+  type BookingFilterGroup,
   type BookingSide,
   type BookingStatus,
   type CompletionBlock,
 } from '../../domain/freight/booking'
 import { accountActorSide } from '../../domain/freight/account'
-import { POD_STATUS_LABELS, canRespondPod, canSubmitPod, latestPod, validatePodInput } from '../../domain/freight/pod'
-import { PAYMENT_STATUS_LABELS, canConfirmFee, canRemoveFee, computeFinalAmount } from '../../domain/freight/record'
+import {
+  POD_STATUS_LABELS,
+  canRespondPod,
+  canSubmitPod,
+  latestPod,
+  validatePodInput,
+  type PodStatus,
+} from '../../domain/freight/pod'
+import {
+  PAYMENT_STATUS_LABELS,
+  canConfirmFee,
+  canRemoveFee,
+  computeFinalAmount,
+  type PaymentStatus,
+} from '../../domain/freight/record'
 import { starsText, validateReviewInput } from '../../domain/freight/review'
 import {
   formatCoords,
@@ -69,7 +84,16 @@ import {
   type LatLng,
 } from '../../domain/freight/location'
 import { compressImage } from '../orders/imageUtils'
-import { SelfDeclaredNote, fmtDate, fmtDateTime, fmtMoney, strOrNull, type FreightCtx } from './shared'
+import {
+  BookingStatusChip,
+  SelfDeclaredNote,
+  fmtDate,
+  fmtDateTime,
+  fmtMoney,
+  strOrNull,
+  type FreightCtx,
+  type FreightEntity,
+} from './shared'
 
 const wrap = <T,>(p: Promise<T>): Promise<T> =>
   p.catch((e) => {
@@ -81,7 +105,7 @@ interface BookingBundle {
   load: FreightLoad | null
 }
 
-/** Dữ liệu POD + ghi nhận cước của một chuyến (tải tại BookingCard, panel dùng chung). */
+/** Dữ liệu POD + ghi nhận cước của một chuyến (tải tại trang chi tiết, panel dùng chung). */
 interface TripDocsData {
   pods: PodRecord[]
   record: FreightRecordRow | null
@@ -89,7 +113,42 @@ interface TripDocsData {
   urls: Map<string, string>
 }
 
-export default function BookingsTab({ ctx }: { ctx: FreightCtx }) {
+type DetailTab = 'events' | 'docs' | 'location' | 'review'
+
+const FILTER_TABS: { id: BookingFilterGroup | 'all'; label: string }[] = [
+  { id: 'canxuly', label: 'Cần xử lý' },
+  { id: 'dangchay', label: 'Đang chạy' },
+  { id: 'hoanthanh', label: 'Hoàn thành' },
+  { id: 'dahuy', label: 'Đã huỷ' },
+  { id: 'all', label: 'Tất cả' },
+]
+
+const EMPTY_GROUP_TEXT: Record<BookingFilterGroup | 'all', string> = {
+  canxuly: 'Không có chuyến nào đang chờ bạn xử lý.',
+  dangchay: 'Không có chuyến nào đang chạy.',
+  hoanthanh: 'Chưa có chuyến nào hoàn thành.',
+  dahuy: 'Không có chuyến nào đã huỷ / bị từ chối.',
+  all: 'Chưa có chuyến nào.',
+}
+
+/**
+ * Tab "Chuyến của tôi" (UI v2): danh sách CHỈ chứa chuyến của THỰC THỂ
+ * đang chọn (Chủ hàng hoặc Nhà xe — phía còn lại không hiện ở đây), lọc
+ * theo nhóm trạng thái, thẻ gọn một hành động chính; mọi khối nặng
+ * (POD/cước/GPS/đánh giá) nằm trong trang chi tiết 4 tab con.
+ */
+export default function BookingsTab({
+  ctx,
+  entity,
+  onAnyChange,
+}: {
+  ctx: FreightCtx
+  entity: FreightEntity
+  onAnyChange?: () => void
+}) {
+  const [groupSel, setGroupSel] = useState<BookingFilterGroup | 'all' | null>(null)
+  const [selectedId, setSelectedId] = useState<string | null>(null)
+  const [detailTab, setDetailTab] = useState<DetailTab>('events')
   const data = useLoad(
     () =>
       wrap(
@@ -127,66 +186,331 @@ export default function BookingsTab({ ctx }: { ctx: FreightCtx }) {
               loads.set(id, await getLoadById(id).catch(() => null))
             }),
           )
+          // POD gần nhất + trạng thái cước cho các chuyến ở nhóm trạng
+          // thái đóng chuyến: cần cho nhóm lọc "Cần xử lý" (DELIVERED chờ
+          // xác nhận POD) và cho gate nút Hoàn thành ngay trên thẻ gọn.
+          const podStatusById = new Map<string, PodStatus | null>()
+          const recordPaymentById = new Map<string, PaymentStatus | null>()
+          await Promise.all(
+            all
+              .filter((b) => b.status === 'DELIVERED' || b.status === 'POD_CONFIRMED' || b.status === 'DISPUTED')
+              .map(async (b) => {
+                const [pods, rec] = await Promise.all([
+                  listPods(b.id).catch(() => [] as PodRecord[]),
+                  getFreightRecord(b.id).catch(() => null),
+                ])
+                podStatusById.set(b.id, latestPod(pods)?.status ?? null)
+                recordPaymentById.set(b.id, rec?.payment_status ?? null)
+              }),
+          )
           const bundles: BookingBundle[] = all.map((booking) => ({ booking, load: loads.get(booking.load_id) ?? null }))
-          return { bundles, directory, myVehicles, myDrivers, vehicles, drivers, driverCarrierIds }
+          return { bundles, directory, myVehicles, myDrivers, vehicles, drivers, driverCarrierIds, podStatusById, recordPaymentById }
         })(),
       ),
     [ctx.me],
   )
   if (data.error) return <Notice kind="error">{data.error}</Notice>
   if (!data.data) return <p className="text-slate-600">Đang tải chuyến…</p>
-  const { bundles, directory, myVehicles, myDrivers, vehicles, drivers, driverCarrierIds } = data.data
+  const { bundles, directory, myVehicles, myDrivers, vehicles, drivers, driverCarrierIds, podStatusById, recordPaymentById } = data.data
   const profileOf = (accountId: string | null) =>
     (accountId && directory.find((p) => p.account_id === accountId)) || null
   const sideOf = (b: AcctBooking): BookingSide | null =>
     accountActorSide(ctx.me, b.shipper_account_id, b.carrier_account_id, driverCarrierIds)
+  const reloadAll = () => {
+    data.reload()
+    onAnyChange?.()
+  }
 
-  const mine = bundles.filter((x) => x.booking.shipper_account_id === ctx.me)
-  const carrying = bundles.filter((x) => x.booking.shipper_account_id !== ctx.me)
+  // Chỉ chuyến của THỰC THỂ đang chọn: Chủ hàng -> chuyến mình là chủ
+  // hàng; Nhà xe -> chuyến mình là nhà xe / tài xế liên kết.
+  const mine =
+    entity === 'SHIPPER'
+      ? bundles.filter((x) => x.booking.shipper_account_id === ctx.me)
+      : bundles.filter((x) => x.booking.shipper_account_id !== ctx.me)
+  const fallbackSide: BookingSide = entity === 'SHIPPER' ? 'SHIPPER' : 'CARRIER'
+  const groupOf = (x: BookingBundle): BookingFilterGroup =>
+    bookingFilterGroup(x.booking.status, sideOf(x.booking) ?? fallbackSide, podStatusById.get(x.booking.id) ?? null)
+  const counts: Record<BookingFilterGroup, number> = { canxuly: 0, dangchay: 0, hoanthanh: 0, dahuy: 0 }
+  for (const x of mine) counts[groupOf(x)] += 1
+  const activeGroup: BookingFilterGroup | 'all' = groupSel ?? (counts.canxuly > 0 ? 'canxuly' : 'dangchay')
+  const visible = activeGroup === 'all' ? mine : mine.filter((x) => groupOf(x) === activeGroup)
+
+  const selected = selectedId ? mine.find((x) => x.booking.id === selectedId) : undefined
+  if (selected) {
+    const b = selected.booking
+    const asShipper = b.shipper_account_id === ctx.me
+    return (
+      <BookingDetail
+        ctx={ctx}
+        bundle={selected}
+        side={sideOf(b) ?? fallbackSide}
+        counterparty={profileOf(asShipper ? b.carrier_account_id : b.shipper_account_id)}
+        counterpartyFallbackId={asShipper ? b.carrier_account_id : b.shipper_account_id}
+        counterpartyLabel={asShipper ? 'Nhà xe' : 'Chủ hàng'}
+        vehicles={vehicles}
+        drivers={drivers}
+        myVehicles={myVehicles}
+        myDrivers={myDrivers}
+        onChanged={reloadAll}
+        onBack={() => setSelectedId(null)}
+        initialTab={detailTab}
+      />
+    )
+  }
 
   return (
     <div className="space-y-4">
       <SelfDeclaredNote />
-      <Card className="space-y-3">
-        <h3 className="text-lg font-semibold">Chuyến tôi là chủ hàng</h3>
-        {mine.length === 0 && <p className="text-slate-600">Chưa có chuyến nào.</p>}
-        {mine.map((x) => (
-          <BookingCard
-            key={x.booking.id}
-            ctx={ctx}
-            bundle={x}
-            side={sideOf(x.booking) ?? 'SHIPPER'}
-            counterparty={profileOf(x.booking.carrier_account_id)}
-            counterpartyFallbackId={x.booking.carrier_account_id}
-            counterpartyLabel="Nhà xe"
-            vehicles={vehicles}
-            drivers={drivers}
-            myVehicles={myVehicles}
-            myDrivers={myDrivers}
-            onChanged={data.reload}
-          />
-        ))}
-      </Card>
-      <Card className="space-y-3">
-        <h3 className="text-lg font-semibold">Chuyến tôi là nhà xe / tài xế</h3>
-        {carrying.length === 0 && <p className="text-slate-600">Chưa có chuyến nào.</p>}
-        {carrying.map((x) => (
-          <BookingCard
-            key={x.booking.id}
-            ctx={ctx}
-            bundle={x}
-            side={sideOf(x.booking) ?? 'CARRIER'}
-            counterparty={profileOf(x.booking.shipper_account_id)}
-            counterpartyFallbackId={x.booking.shipper_account_id}
-            counterpartyLabel="Chủ hàng"
-            vehicles={vehicles}
-            drivers={drivers}
-            myVehicles={myVehicles}
-            myDrivers={myDrivers}
-            onChanged={data.reload}
-          />
-        ))}
-      </Card>
+      <div className="flex flex-wrap gap-2" role="tablist" aria-label="Lọc chuyến theo trạng thái">
+        {FILTER_TABS.map((t) => {
+          const n = t.id === 'all' ? mine.length : counts[t.id]
+          const active = activeGroup === t.id
+          return (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setGroupSel(t.id)}
+              className={`inline-flex min-h-11 items-center gap-1.5 rounded-full px-4 py-2 text-base font-medium ${
+                active ? 'bg-brand-600 text-white' : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              {t.label}
+              <span
+                className={`rounded-full px-1.5 text-sm font-semibold ${
+                  t.id === 'canxuly' && n > 0
+                    ? 'bg-red-600 text-white'
+                    : active
+                      ? 'bg-white/25 text-white'
+                      : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                {n}
+              </span>
+            </button>
+          )
+        })}
+      </div>
+      {visible.length === 0 && <p className="text-slate-600">{EMPTY_GROUP_TEXT[activeGroup]}</p>}
+      <div className="space-y-3">
+        {visible.map((x) => {
+          const b = x.booking
+          const asShipper = b.shipper_account_id === ctx.me
+          return (
+            <BookingCompactCard
+              key={b.id}
+              bundle={x}
+              side={sideOf(b) ?? fallbackSide}
+              counterparty={profileOf(asShipper ? b.carrier_account_id : b.shipper_account_id)}
+              counterpartyFallbackId={asShipper ? b.carrier_account_id : b.shipper_account_id}
+              counterpartyLabel={asShipper ? 'Nhà xe' : 'Chủ hàng'}
+              vehicles={vehicles}
+              drivers={drivers}
+              podStatus={podStatusById.get(b.id) ?? null}
+              recordPaymentStatus={recordPaymentById.get(b.id) ?? null}
+              onChanged={reloadAll}
+              onOpenDetail={(tab) => {
+                setDetailTab(tab)
+                setSelectedId(b.id)
+              }}
+            />
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
+/** Dòng "bước tiếp theo" ngắn trên thẻ gọn — suy từ trạng thái + phía + POD. */
+function nextStepText(status: BookingStatus, side: BookingSide, podStatus: PodStatus | null): string {
+  switch (status) {
+    case 'PENDING_CONFIRM':
+      return side === 'CARRIER' ? 'Chờ bạn xác nhận chỉ định này.' : 'Đang chờ nhà xe xác nhận chỉ định.'
+    case 'BOOKED':
+      return side === 'SHIPPER' ? 'Đã chốt — chờ nhà xe đến lấy hàng.' : 'Bước tiếp: báo đã đến điểm lấy hàng.'
+    case 'ARRIVED_PICKUP':
+      return 'Xe đã đến điểm lấy — chờ xác nhận đã lấy hàng.'
+    case 'PICKED_UP':
+      return side === 'SHIPPER' ? 'Đã lấy hàng — chờ nhà xe bắt đầu giao.' : 'Bước tiếp: bắt đầu giao hàng.'
+    case 'IN_TRANSIT':
+      return side === 'SHIPPER' ? 'Đang giao — chờ nhà xe cập nhật.' : 'Bước tiếp: báo đã đến điểm giao.'
+    case 'ARRIVED_DELIVERY':
+      return side === 'SHIPPER' ? 'Xe đã đến điểm giao — chờ giao hàng.' : 'Bước tiếp: xác nhận đã giao hàng.'
+    case 'DELIVERED':
+      if (podStatus === 'SUBMITTED')
+        return side === 'SHIPPER' ? 'Nhà xe đã nộp POD — chờ bạn xác nhận.' : 'Đã nộp POD — chờ chủ hàng xác nhận.'
+      return side === 'SHIPPER' ? 'Đã giao hàng — bạn có thể hoàn thành chuyến.' : 'Đã giao hàng — chờ chủ hàng hoàn thành chuyến.'
+    case 'POD_CONFIRMED':
+      return side === 'SHIPPER' ? 'POD đã xác nhận — bấm Hoàn thành để đóng chuyến.' : 'POD đã được xác nhận — chờ chủ hàng hoàn thành.'
+    case 'DISPUTED':
+      return 'Hai bên tự trao đổi để xử lý điểm chưa khớp.'
+    case 'COMPLETED':
+      return 'Chuyến đã hoàn thành.'
+    case 'CANCELLED':
+      return 'Chuyến đã huỷ.'
+    case 'DECLINED':
+      return 'Nhà xe đã từ chối chỉ định.'
+  }
+}
+
+const COMPLETE_BLOCK_TEXT: Record<CompletionBlock, string> = {
+  pod_not_confirmed: 'Cần xác nhận POD trong tab “POD & Cước” của chi tiết chuyến trước khi hoàn thành.',
+  record_disputed: 'Ghi nhận cước đang tranh chấp — hai bên cần chốt lại trước khi hoàn thành.',
+}
+
+/**
+ * Thẻ chuyến GỌN trong danh sách (UI v2): tối đa ~4 dòng — mã + chip
+ * trạng thái có màu + giá; tuyến; đối tác/xe/tài xế; dòng bước tiếp theo
+ * + đúng MỘT nút hành động chính + nút Chi tiết. Hành động nhanh chạy
+ * không ghi chú (ghi chú nhập ở trang chi tiết).
+ */
+function BookingCompactCard({
+  bundle,
+  side,
+  counterparty,
+  counterpartyFallbackId,
+  counterpartyLabel,
+  vehicles,
+  drivers,
+  podStatus,
+  recordPaymentStatus,
+  onChanged,
+  onOpenDetail,
+}: {
+  bundle: BookingBundle
+  side: BookingSide
+  counterparty: AccountProfile | null
+  counterpartyFallbackId: string | null
+  counterpartyLabel: string
+  vehicles: MyVehicle[]
+  drivers: MyDriver[]
+  podStatus: PodStatus | null
+  recordPaymentStatus: PaymentStatus | null
+  onChanged: () => void
+  onOpenDetail: (tab: DetailTab) => void
+}) {
+  const b = bundle.booking
+  const load = bundle.load
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+  const selfHaul = !!b.shipper_account_id && b.shipper_account_id === b.carrier_account_id
+  const vehicle = vehicles.find((v) => v.id === b.my_vehicle_id)
+  const driver = drivers.find((d) => d.id === b.my_driver_id)
+  const counterpartyName = counterparty?.display_name || (counterpartyFallbackId ? counterpartyFallbackId.slice(0, 8) : '—')
+  const actions = bookingActionsFor(b.status, side)
+  const podPendingConfirm = b.status === 'DELIVERED' && side === 'SHIPPER' && podStatus === 'SUBMITTED'
+  const firstAction = actions[0] ?? null
+  const completeBlock: CompletionBlock | null =
+    firstAction?.to === 'COMPLETED' ? completionBlockReason(podStatus, recordPaymentStatus) : null
+
+  async function act(to: BookingStatus) {
+    setErr('')
+    if (to === 'CANCELLED') {
+      const reason = await promptText('Huỷ chuyến bắt buộc ghi lý do:')
+      if (reason === null) return
+      if (!reason.trim()) {
+        setErr('Huỷ chuyến bắt buộc ghi lý do.')
+        return
+      }
+      setBusy(true)
+      try {
+        await cancelBookingAcct(b.id, reason.trim())
+        onChanged()
+      } catch (e) {
+        setErr(freightAcctErrText(e))
+      } finally {
+        setBusy(false)
+      }
+      return
+    }
+    setBusy(true)
+    try {
+      if (b.status === 'PENDING_CONFIRM' && to === 'BOOKED') await respondBookingAcct(b.id, true, null)
+      else if (b.status === 'PENDING_CONFIRM' && to === 'DECLINED') await respondBookingAcct(b.id, false, null)
+      else if (to === 'COMPLETED') await completeBooking(b.id, null)
+      else await advanceBookingAcct(b.id, to, null)
+      onChanged()
+    } catch (e) {
+      setErr(freightAcctErrText(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="space-y-1 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-semibold">{b.code}</span>
+        <BookingStatusChip status={b.status} />
+        {selfHaul && <span className="text-slate-500">(tự vận chuyển)</span>}
+        {b.price_agreed != null && <span className="ml-auto font-medium">Giá chốt {fmtMoney(b.price_agreed)}</span>}
+      </div>
+      {load ? (
+        <p className="font-medium">
+          {load.pickup_province ?? load.pickup_address ?? '—'} → {load.delivery_province ?? load.delivery_address ?? '—'}
+          <span className="font-normal text-slate-600"> · {load.goods_desc}</span>
+        </p>
+      ) : (
+        <p className="text-slate-500">Không đọc được thông tin tải của chuyến này.</p>
+      )}
+      <p className="text-slate-600">
+        {counterpartyLabel}: <span className="font-medium text-slate-800">{counterpartyName}</span>
+        {counterparty?.contact_phone && (
+          <>
+            {' · '}
+            <a className="underline" href={`tel:${counterparty.contact_phone.replace(/\s/g, '')}`}>
+              {counterparty.contact_phone}
+            </a>
+          </>
+        )}
+        {(b.my_vehicle_id || b.my_driver_id) && (
+          <>
+            {' · Xe: '}
+            {vehicle?.plate ?? '—'}
+            {' · Tài xế: '}
+            {driver?.full_name ?? '—'}
+            {driver?.phone && (
+              <>
+                {' '}
+                <a className="underline" href={`tel:${driver.phone.replace(/\s/g, '')}`}>
+                  {driver.phone}
+                </a>
+              </>
+            )}
+          </>
+        )}
+      </p>
+      <div className="flex flex-wrap items-center gap-2 pt-1">
+        <span className="text-slate-500">{nextStepText(b.status, side, podStatus)}</span>
+        <span className="ml-auto flex flex-wrap gap-2">
+          {podPendingConfirm ? (
+            <Button kind="primary" onClick={() => onOpenDetail('docs')}>
+              Xem &amp; xác nhận POD
+            </Button>
+          ) : firstAction ? (
+            firstAction.to === 'COMPLETED' && completeBlock ? (
+              <Button kind="primary" disabled>
+                Hoàn thành chuyến
+              </Button>
+            ) : (
+              <Button
+                kind={firstAction.to === 'CANCELLED' || firstAction.to === 'DECLINED' ? 'danger' : 'primary'}
+                disabled={busy}
+                onClick={() => act(firstAction.to)}
+              >
+                {firstAction.label}
+              </Button>
+            )
+          ) : null}
+          <Button kind="secondary" onClick={() => onOpenDetail('events')}>
+            Chi tiết
+          </Button>
+        </span>
+      </div>
+      {firstAction?.to === 'COMPLETED' && completeBlock && <p className="text-amber-700">{COMPLETE_BLOCK_TEXT[completeBlock]}</p>}
+      {b.status === 'CANCELLED' && b.cancel_reason && <p className="text-slate-600">Lý do huỷ: {b.cancel_reason}</p>}
+      {err && <Notice kind="error">{err}</Notice>}
     </div>
   )
 }
@@ -215,7 +539,14 @@ function eventLabel(e: BookingEvent): string {
   return EVENT_LABELS[e.event_type] ?? e.event_type
 }
 
-function BookingCard({
+/**
+ * Trang CHI TIẾT chuyến (UI v2): header đầy đủ + hàng nút hành động
+ * trạng thái + 4 tab con — Diễn biến (timeline sự kiện thật từ
+ * freight_booking_events qua listBookingEvents), POD & Cước (nguyên
+ * TripDocsPanel T3), Vị trí (nguyên TripLocationPanel T4), Đánh giá
+ * (nguyên BookingReviewBlock T4, chỉ có nội dung khi COMPLETED).
+ */
+function BookingDetail({
   ctx,
   bundle,
   side,
@@ -227,6 +558,8 @@ function BookingCard({
   myVehicles,
   myDrivers,
   onChanged,
+  onBack,
+  initialTab,
 }: {
   ctx: FreightCtx
   bundle: BookingBundle
@@ -240,18 +573,19 @@ function BookingCard({
   myVehicles: MyVehicle[]
   myDrivers: MyDriver[]
   onChanged: () => void
+  onBack: () => void
+  initialTab: DetailTab
 }) {
   const b = bundle.booking
   const load = bundle.load
   const [note, setNote] = useState('')
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
-  const [showEvents, setShowEvents] = useState(false)
-  const [showDocs, setShowDocs] = useState(false)
+  const [tab, setTab] = useState<DetailTab>(initialTab)
   const [vdOpen, setVdOpen] = useState(false)
   const events = useLoad(
-    async () => (showEvents ? wrap(listBookingEvents(b.id)) : ([] as BookingEvent[])),
-    [showEvents, b.id],
+    async () => (tab === 'events' ? wrap(listBookingEvents(b.id)) : ([] as BookingEvent[])),
+    [tab, b.id],
   )
 
   const actions = bookingActionsFor(b.status, side)
@@ -285,10 +619,6 @@ function BookingCard({
   const canComplete =
     !!docs.data &&
     canCompleteBooking(b.status, side, docs.data.latest?.status ?? null, docs.data.record?.payment_status ?? null)
-  const COMPLETE_BLOCK_TEXT: Record<CompletionBlock, string> = {
-    pod_not_confirmed: 'Cần xác nhận POD trong mục POD bên dưới trước khi hoàn thành.',
-    record_disputed: 'Ghi nhận cước đang tranh chấp — hai bên cần chốt lại trước khi hoàn thành.',
-  }
   // Gán xe/tài xế CỦA TÔI: chỉ phía nhà xe (tài khoản carrier là tôi,
   // gồm cả tự vận chuyển) — phía tài xế liên kết không gán thay được.
   const canAssignVD = (b.status === 'BOOKED' || b.status === 'ARRIVED_PICKUP') && (side === 'CARRIER' || selfHaul)
@@ -332,11 +662,21 @@ function BookingCard({
     }
   }
 
+  const DETAIL_TABS: { id: DetailTab; label: string }[] = [
+    { id: 'events', label: 'Diễn biến' },
+    { id: 'docs', label: 'POD & Cước' },
+    { id: 'location', label: 'Vị trí' },
+    { id: 'review', label: 'Đánh giá' },
+  ]
+
   return (
-    <div className="space-y-2 border-b border-slate-100 pb-3">
+    <div className="space-y-3">
+      <div>
+        <Button kind="secondary" onClick={onBack}>← Quay lại danh sách</Button>
+      </div>
       <div className="flex flex-wrap items-baseline gap-2">
-        <span className="font-semibold">{b.code}</span>
-        <span className="rounded bg-slate-100 px-2 py-0.5 text-sm">{BOOKING_STATUS_LABELS[b.status]}</span>
+        <span className="text-lg font-semibold">{b.code}</span>
+        <BookingStatusChip status={b.status} />
         {b.price_agreed != null && <span className="text-slate-600">Giá chốt {fmtMoney(b.price_agreed)}</span>}
         <span className="text-slate-600">
           {counterpartyLabel}: <span className="font-medium text-slate-800">{counterpartyName}</span>
@@ -425,11 +765,18 @@ function BookingCard({
         <p className="text-slate-500">Đang kiểm tra POD / ghi nhận cước trước khi cho hoàn thành…</p>
       )}
       {b.status === 'PENDING_CONFIRM' && side === 'SHIPPER' && (
-        <p className="text-slate-500">Đang chờ nhà xe xác nhận. Muốn rút chỉ định: huỷ tải ở tab “Tìm xe / Tải”.</p>
+        <p className="text-slate-500">Đang chờ nhà xe xác nhận. Muốn rút chỉ định: huỷ tải ở mục “Sàn”.</p>
       )}
 
-      <Button kind="secondary" onClick={() => setShowEvents((s) => !s)}>{showEvents ? 'Ẩn dòng sự kiện' : 'Xem dòng sự kiện'}</Button>
-      {showEvents && (
+      <div className="flex flex-wrap gap-2 border-t border-slate-200 pt-3" role="tablist" aria-label="Chi tiết chuyến">
+        {DETAIL_TABS.map((t) => (
+          <Button key={t.id} kind={tab === t.id ? 'primary' : 'secondary'} onClick={() => setTab(t.id)} aria-pressed={tab === t.id}>
+            {t.label}
+          </Button>
+        ))}
+      </div>
+
+      {tab === 'events' && (
         <div className="space-y-1">
           {events.loading && <p className="text-slate-500">Đang tải sự kiện…</p>}
           {events.error && <Notice kind="error">{events.error}</Notice>}
@@ -444,17 +791,31 @@ function BookingCard({
         </div>
       )}
 
-      <Button kind="secondary" onClick={() => setShowDocs((s) => !s)}>
-        {showDocs ? 'Ẩn POD, cước & link theo dõi' : 'POD, cước & link theo dõi'}
-      </Button>
-      {showDocs && (
+      {tab === 'docs' && (
         <TripDocsPanel ctx={ctx} booking={b} side={side} selfHaul={selfHaul} docs={docs} onDocsChanged={refreshDocs} />
       )}
 
-      <TripLocationPanel booking={b} side={side} selfHaul={selfHaul} />
-      {b.status === 'COMPLETED' && (side === 'SHIPPER' || side === 'CARRIER') && (
-        <BookingReviewBlock ctx={ctx} booking={b} counterpartyName={counterpartyName} />
+      {tab === 'location' && (
+        <div className="space-y-2">
+          {!isTripRunningForLocation(b.status) && (
+            <p className="text-slate-500">
+              Chia sẻ vị trí chỉ bật được khi chuyến đang chạy (đã lấy hàng / đang giao). Nếu nhà xe / tài xế đã
+              từng chia sẻ, các điểm vị trí đã ghi sẽ hiện ở panel bên dưới.
+            </p>
+          )}
+          <TripLocationPanel booking={b} side={side} selfHaul={selfHaul} />
+        </div>
       )}
+
+      {tab === 'review' &&
+        (b.status === 'COMPLETED' && (side === 'SHIPPER' || side === 'CARRIER') ? (
+          <BookingReviewBlock ctx={ctx} booking={b} counterpartyName={counterpartyName} />
+        ) : (
+          <p className="text-slate-600">
+            Đánh giá chỉ mở sau khi chuyến hoàn thành — khi đó hai phía đánh giá lẫn nhau, hiển thị tham khảo trên
+            hồ sơ đối tác.
+          </p>
+        ))}
     </div>
   )
 }
@@ -533,7 +894,7 @@ function TripDocsPanel({
   booking: AcctBooking
   side: BookingSide
   selfHaul: boolean
-  /** POD + cước do BookingCard tải (dùng chung với gate nút Hoàn thành). */
+  /** POD + cước do trang chi tiết tải (dùng chung với gate nút Hoàn thành). */
   docs: { data?: TripDocsData; error?: string; loading: boolean }
   onDocsChanged: () => void
 }) {

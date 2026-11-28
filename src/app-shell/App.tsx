@@ -1,11 +1,15 @@
 import { lazy, Suspense, useEffect, useState, type ComponentType } from 'react'
 import { Icon, type IconName } from '../shared/ui/icons.tsx'
+import { useAppMode } from './appMode'
+import UserMenu from './UserMenu'
 
 const OverviewPage = lazy(() => import('../features/overview/OverviewPage.tsx'))
 const OrdersPage = lazy(() => import('../features/orders/OrdersPage.tsx'))
 const CarriersPage = lazy(() => import('../features/carriers/CarriersPage.tsx'))
 const AccountPage = lazy(() => import('../features/orders/AccountPage.tsx'))
 const TrackingPage = lazy(() => import('../features/freight/TrackingPage.tsx'))
+const FreightPage = lazy(() => import('../features/freight/FreightPage.tsx'))
+const TermsPage = lazy(() => import('../features/legal/TermsPage.tsx'))
 
 type TabId = 'overview' | 'tools' | 'orders' | 'carriers' | 'me'
 
@@ -33,8 +37,11 @@ const TOOLS: { group: string; path: string; title: string; hint: string; icon: I
   { group: 'Dữ liệu', path: 'dvt', title: 'Đơn vị tính', hint: 'Gom CAI / CÁI / Cái về một tên', icon: 'scale', page: lazy(() => import('../features/settings/UomPage.tsx')) },
   { group: 'Hệ thống', path: 'federation', title: 'Liên kho', hint: 'Khoá liên kho + chính sách chia sẻ + cổng tra tồn của nhiều kho (chỉ đọc, qua VPN)', icon: 'users', page: lazy(() => import('../features/federation/FederationPage.tsx')) },
   { group: 'Kiểm đếm', path: 'reports', title: 'Báo cáo', hint: 'Thẻ kho theo lô, nhập–xuất–tồn, định giá tồn, đối chiếu MISA, nhật ký biến động (cần quyền reports_view)', icon: 'chart', page: lazy(() => import('../features/reports/ReportsPage.tsx')) },
-  { group: 'Hệ thống', path: 'freight', title: 'Tìm xe & chuyến', hint: 'Tìm xe & chốt chuyến giữa chủ hàng và vận tải: hồ sơ tài khoản tự khai, đăng tải, chỉ định nhà xe, theo dõi chuyến (lớp trung gian giao tiếp, cần Supabase)', icon: 'truck', page: lazy(() => import('../features/freight/FreightPage.tsx')) },
-  { group: 'Hệ thống', path: 'dieu-khoan', title: 'Điều khoản sử dụng', hint: 'Điều khoản tối thiểu của lớp trung gian giao tiếp Kho ↔ Vận tải (tự khai — tự xác minh — tự chịu trách nhiệm)', icon: 'clipboard', page: lazy(() => import('../features/legal/TermsPage.tsx')) },
+  // UI v2: "Tìm xe & chuyến" KHÔNG còn là công cụ trong sidebar Kho —
+  // Sàn vận tải là một "tài khoản" riêng, vào bằng Avatar -> "Chuyển
+  // sang tài khoản Vận tải" (xem appMode.ts / UserMenu.tsx). Hash cũ
+  // #/freight được App chuyển hướng sang mode vantai.
+  { group: 'Hệ thống', path: 'dieu-khoan', title: 'Điều khoản sử dụng', hint: 'Điều khoản tối thiểu của lớp trung gian giao tiếp Kho ↔ Vận tải (tự khai — tự xác minh — tự chịu trách nhiệm)', icon: 'clipboard', page: TermsPage },
 ]
 
 const GROUPS = ['Dữ liệu', 'Kiểm đếm', 'Lấy hàng', 'In ấn & file', 'Hệ thống']
@@ -76,6 +83,18 @@ export default function App() {
   const active: TabId = tool ? 'tools' : tab
   const title = tool?.title ?? (active === 'me' ? 'Tài khoản' : TABS.find((t) => t.id === active)!.label)
   const online = useOnline()
+  // Hai "tài khoản" Kho ↔ Vận tải (UI v2 A2): chỉ một mode active.
+  const [mode, setMode] = useAppMode()
+  const [profileSignal, setProfileSignal] = useState(0)
+
+  // Hash cũ #/freight (bookmark/bản đã cài trước UI v2) -> chuyển sang
+  // tài khoản Vận tải thay vì mở công cụ trong Kho như trước.
+  useEffect(() => {
+    if (route === 'freight') {
+      setMode('vantai')
+      location.hash = ''
+    }
+  }, [route, setMode])
 
   // Link tracking công khai cho khách nhận (#/track/<token>): trang độc
   // lập, KHÔNG qua khung điều hướng và KHÔNG yêu cầu đăng nhập. Return
@@ -94,6 +113,53 @@ export default function App() {
   function go(id: TabId) {
     setTab(id)
     if (location.hash) location.hash = ''
+  }
+
+  // ----- Mode VẬN TẢI: ẩn toàn bộ khung Kho, Sàn chiếm toàn bộ nội dung.
+  // Thanh trên gọn: tên Sàn + trạng thái mạng + Avatar (nơi chuyển về
+  // tài khoản Kho / mở Hồ sơ & Kết nối / Điều khoản / Đăng xuất).
+  if (mode === 'vantai') {
+    return (
+      <div className="flex min-h-dvh flex-col bg-slate-50">
+        <header className="no-print flex items-center gap-3 border-b border-slate-200 bg-white px-4 py-3 md:px-6">
+          <h1 className="min-w-0 flex-1 text-2xl font-bold">🚚 Sàn vận tải</h1>
+          <span
+            role="status"
+            className={`inline-flex min-h-8 items-center gap-1.5 rounded-full px-3 text-sm font-medium ${online ? 'bg-brand-50 text-brand-800' : 'bg-amber-100 text-amber-900'}`}
+          >
+            <Icon name="dot" size={10} />
+            {online ? 'Trực tuyến' : 'Ngoại tuyến'}
+          </span>
+          <UserMenu
+            mode={mode}
+            onSwitchMode={setMode}
+            onOpenFreightProfile={() => setProfileSignal((s) => s + 1)}
+            onOpenTerms={() => {
+              location.hash = '#/dieu-khoan'
+            }}
+          />
+        </header>
+        <main className="mx-auto w-full max-w-6xl flex-1 space-y-4 p-4 md:p-6">
+          {route === 'dieu-khoan' ? (
+            <div className="space-y-4">
+              <a
+                href="#/"
+                className="inline-flex min-h-11 items-center justify-center rounded-lg border border-slate-300 bg-white px-3"
+              >
+                ← Về Sàn vận tải
+              </a>
+              <Suspense fallback={<p className="text-slate-600">Đang tải…</p>}>
+                <TermsPage />
+              </Suspense>
+            </div>
+          ) : (
+            <Suspense fallback={<p className="text-slate-600">Đang tải…</p>}>
+              <FreightPage profileSignal={profileSignal} />
+            </Suspense>
+          )}
+        </main>
+      </div>
+    )
   }
 
   return (
@@ -133,14 +199,14 @@ export default function App() {
             <Icon name="dot" size={10} />
             {online ? 'Trực tuyến' : 'Ngoại tuyến'}
           </span>
-          <button
-            onClick={() => go('me')}
-            aria-label="Tài khoản và cài đặt"
-            aria-current={active === 'me' ? 'page' : undefined}
-            className="inline-flex min-h-11 min-w-11 items-center justify-center rounded-full border border-slate-300 bg-white text-brand-700"
-          >
-            <Icon name="user" size={22} />
-          </button>
+          <UserMenu
+            mode={mode}
+            onSwitchMode={setMode}
+            onOpenTerms={() => {
+              location.hash = '#/dieu-khoan'
+            }}
+            onGoAccount={() => go('me')}
+          />
         </div>
 
         {tool ? (

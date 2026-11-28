@@ -185,3 +185,59 @@ export function bookingActionsFor(status: BookingStatus, side: BookingSide): Boo
     label: ACTION_LABELS[t.to] ?? BOOKING_STATUS_LABELS[t.to],
   }))
 }
+
+// ----- UI v2: nhóm lọc danh sách + màu trạng thái (logic thuần, hiển thị) -----
+
+/** Sáu tông màu chip trạng thái dùng thống nhất toàn Sàn (thiết kế UI v2 mục 3.7). */
+export type BookingStatusTone = 'amber' | 'blue' | 'teal' | 'green' | 'red' | 'gray'
+
+export function bookingStatusTone(status: BookingStatus): BookingStatusTone {
+  switch (status) {
+    case 'PENDING_CONFIRM':
+      return 'amber'
+    case 'BOOKED':
+    case 'ARRIVED_PICKUP':
+    case 'PICKED_UP':
+    case 'IN_TRANSIT':
+      return 'blue'
+    case 'ARRIVED_DELIVERY':
+    case 'DELIVERED':
+      return 'teal'
+    case 'POD_CONFIRMED':
+    case 'COMPLETED':
+      return 'green'
+    case 'DISPUTED':
+      return 'red'
+    case 'CANCELLED':
+    case 'DECLINED':
+      return 'gray'
+  }
+}
+
+/** Nhóm lọc của tab "Chuyến của tôi" (thiết kế UI v2 mục 3.4 + điều chỉnh đợt UI-2). */
+export type BookingFilterGroup = 'canxuly' | 'dangchay' | 'hoanthanh' | 'dahuy'
+
+/**
+ * Chuyến thuộc nhóm lọc nào — nhìn từ PHÍA của người đang xem:
+ * - "canxuly" = việc đang chờ chính phía này xử lý (không bao giờ bị chôn):
+ *   DISPUTED (cả hai phía), nhà xe chờ trả lời chỉ định PENDING_CONFIRM,
+ *   chủ hàng có POD đang chờ xác nhận (DELIVERED + POD SUBMITTED) và chủ
+ *   hàng ở POD_CONFIRMED chờ bấm Hoàn thành.
+ * - "hoanthanh" = COMPLETED; "dahuy" = CANCELLED/DECLINED.
+ * - Còn lại là "dangchay" (đang vận hành hoặc đang chờ phía đối tác).
+ * latestPodStatus chỉ cần cho trạng thái DELIVERED; các trạng thái khác
+ * truyền null.
+ */
+export function bookingFilterGroup(
+  status: BookingStatus,
+  side: BookingSide,
+  latestPodStatus: PodStatus | null,
+): BookingFilterGroup {
+  if (status === 'COMPLETED') return 'hoanthanh'
+  if (status === 'CANCELLED' || status === 'DECLINED') return 'dahuy'
+  if (status === 'DISPUTED') return 'canxuly'
+  if (status === 'PENDING_CONFIRM') return side === 'CARRIER' ? 'canxuly' : 'dangchay'
+  if (status === 'POD_CONFIRMED') return side === 'SHIPPER' ? 'canxuly' : 'dangchay'
+  if (status === 'DELIVERED' && side === 'SHIPPER' && latestPodStatus === 'SUBMITTED') return 'canxuly'
+  return 'dangchay'
+}

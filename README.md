@@ -209,8 +209,24 @@ bên tự xác minh khi giao dịch**, không phân xử tranh chấp, không x�
 Mô hình hiện tại (chốt 2026-11-28, thay mô hình theo group của T1): hồ sơ đăng ký
 thuộc về **tài khoản**, không thuộc group — xoá group không làm mất hồ sơ/tải/chuyến;
 group chỉ còn là không gian trao đổi giữa chủ hàng và vận tải. Một tài khoản có thể có
-nhiều kho và bật cả hai vai (chủ kho + vận tải) trên cùng một hồ sơ. Công cụ hiển thị
-tên **Tìm xe & chuyến** (Kho → Hệ thống), kèm trang **Điều khoản sử dụng** tối thiểu.
+nhiều kho và bật cả hai vai (chủ kho + vận tải) trên cùng một hồ sơ.
+
+Điều hướng (UI v2, chốt 2026-11-29): app có hai "tài khoản" hiển thị — **Kho** và
+**Vận tải** — chỉ một cái active tại một thời điểm, chuyển đổi trong **menu Avatar**
+(góc trên): Avatar → "Chuyển sang tài khoản Vận tải/Kho". Ở tài khoản Vận tải, toàn bộ
+khung Kho ẩn đi và **Sàn vận tải** chiếm toàn bộ màn hình với 2 mục chính: **Sàn**
+(2 bảng tin con: 🔍 Tìm xe — feed tải làm trung tâm, thẻ bài đăng kiểu mạng xã hội có
+sao đánh giá của chủ tải; 🚚 Tìm hàng — bảng tin xe trống, ra mắt ở đợt UI-3) và
+**Chuyến của tôi** (badge đỏ = số chuyến "Cần xử lý"). Trong Sàn có **công tắc thực
+thể** Chủ hàng / Nhà xe: mọi dữ liệu "của tôi" chỉ theo phía đang chọn. **Hồ sơ & Kết
+nối** (gộp đăng ký của tôi + kết nối đối tác) mở từ menu Avatar khi đang ở Vận tải.
+Danh sách chuyến lọc theo 5 nhóm (Cần xử lý / Đang chạy / Hoàn thành / Đã huỷ / Tất
+cả — quy tắc thuần ở `bookingFilterGroup`), thẻ chuyến gọn với chip trạng thái có màu
+(`bookingStatusTone`: hổ phách/xanh dương/ngọc/xanh lá/đỏ/xám) và một hành động chính;
+POD/cước/GPS/đánh giá nằm trong **trang chi tiết chuyến** 4 tab con (Diễn biến / POD &
+Cước / Vị trí / Đánh giá). Sàn không còn nằm trong sidebar Kho (hash cũ `#/freight` tự
+chuyển sang tài khoản Vận tải), kèm trang **Điều khoản sử dụng** tối thiểu (mở từ menu
+Avatar).
 
 Đã có trong code:
 

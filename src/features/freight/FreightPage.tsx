@@ -1,31 +1,50 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Button, Card, Notice, useLoad } from '../../shared/ui/ui'
 import { freightStatus } from '../../shared/supabase/freight'
-import { freightAcctErrText, getMyAccountProfile } from '../../shared/supabase/freightAccount'
+import {
+  freightAcctErrText,
+  getMyAccountProfile,
+  listBookingsAsCarrierAcct,
+  listBookingsAsDriverAcct,
+  listBookingsAsShipperAcct,
+  listMyDriverCarrierIds,
+  listPods,
+  type PodRecord,
+} from '../../shared/supabase/freightAccount'
 import { LoginForm } from '../orders/LoginForm'
 import { useSession } from '../orders/useSession'
 import { ProfileDialog } from './ProfileDialog'
-import type { FreightCtx } from './shared'
+import { ENTITY_LABELS, type FreightCtx, type FreightEntity } from './shared'
+import { accountActorSide } from '../../domain/freight/account'
+import { bookingFilterGroup } from '../../domain/freight/booking'
+import { latestPod, type PodStatus } from '../../domain/freight/pod'
 import AccountTab from './AccountTab'
 import LoadsTab from './LoadsTab'
 import BookingsTab from './BookingsTab'
 import LinksTab from './LinksTab'
 
-type Tab = 'account' | 'loads' | 'bookings' | 'links'
-const TABS: { id: Tab; label: string }[] = [
-  { id: 'account', label: 'Đăng ký của tôi' },
-  { id: 'loads', label: 'Tìm xe / Tải' },
-  { id: 'bookings', label: 'Chuyến của tôi' },
-  { id: 'links', label: 'Kết nối' },
-]
+type MainView = 'san' | 'chuyen' | 'profile'
+type SanTab = 'timxe' | 'timhang'
+type ProfileTab = 'hoso' | 'ketnoi'
 
-export default function FreightPage() {
+const ENTITY_KEY = 'wareaxis-entity'
+
+function loadEntityPref(): FreightEntity | null {
+  try {
+    const v = localStorage.getItem(ENTITY_KEY)
+    return v === 'SHIPPER' || v === 'CARRIER' ? v : null
+  } catch {
+    return null
+  }
+}
+
+export default function FreightPage({ profileSignal = 0 }: { profileSignal?: number }) {
   if (freightStatus() === 'unconfigured') {
     return (
       <div className="space-y-3">
         <Notice kind="warn">
-          Chưa cấu hình Supabase (thiếu VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY) nên phần Tìm xe &amp; chuyến chưa
-          hoạt động. Phần kho vẫn chạy bình thường.
+          Chưa cấu hình Supabase (thiếu VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY) nên Sàn vận tải chưa hoạt động.
+          Tài khoản Kho vẫn chạy bình thường.
         </Notice>
         <Notice>
           Để bật lớp trung gian giao tiếp: (1) cấu hình hai biến môi trường Supabase như tab Đơn &amp; chat; (2) trong
@@ -36,23 +55,37 @@ export default function FreightPage() {
       </div>
     )
   }
-  return <FreightInner />
+  return <FreightInner profileSignal={profileSignal} />
 }
 
-function FreightInner() {
+function FreightInner({ profileSignal }: { profileSignal: number }) {
   const session = useSession()
   if (session === undefined) return <p className="text-slate-600">Đang kiểm tra đăng nhập…</p>
   if (!session) return <LoginForm />
-  return <AccountGate me={session.user.id} displayName={session.user.email ?? ''} />
+  return <AccountGate me={session.user.id} displayName={session.user.email ?? ''} profileSignal={profileSignal} />
 }
 
 /**
- * Cổng vào theo TÀI KHOẢN (R1): không cần chọn group nữa. Chưa có hồ sơ
- * đăng ký thì hiện màn hình chào + nút mở dialog đăng ký; đã có thì vào
- * thẳng các tab. Hồ sơ nạp một lần ở đây và truyền xuống qua FreightCtx.
+ * Cổng vào theo TÀI KHOẢN: chưa có hồ sơ đăng ký thì hiện màn hình chào
+ * + nút mở dialog đăng ký; đã có thì vào Sàn. Điều hướng UI v2: 2 mục
+ * chính "Sàn" / "Chuyến của tôi" + công tắc THỰC THỂ (Chủ hàng / Nhà
+ * xe); "Hồ sơ & Kết nối" mở từ menu Avatar (profileSignal) hoặc nút
+ * trong trang. Hồ sơ nạp một lần ở đây và truyền xuống qua FreightCtx.
  */
-function AccountGate({ me, displayName }: { me: string; displayName: string }) {
-  const [tab, setTab] = useState<Tab>('account')
+function AccountGate({
+  me,
+  displayName,
+  profileSignal,
+}: {
+  me: string
+  displayName: string
+  profileSignal: number
+}) {
+  const [view, setView] = useState<MainView>('san')
+  const [sanTab, setSanTab] = useState<SanTab>('timxe')
+  const [profileTab, setProfileTab] = useState<ProfileTab>('hoso')
+  const [entitySel, setEntitySel] = useState<FreightEntity | null>(loadEntityPref)
+  const [badgeKey, setBadgeKey] = useState(0)
   const [registerOpen, setRegisterOpen] = useState(false)
   const profile = useLoad(
     () =>
@@ -61,6 +94,52 @@ function AccountGate({ me, displayName }: { me: string; displayName: string }) {
       }),
     [me],
   )
+
+  // Menu Avatar -> "Hồ sơ & Kết nối": mỗi lần tín hiệu tăng thì mở view hồ sơ.
+  useEffect(() => {
+    if (profileSignal > 0) setView('profile')
+  }, [profileSignal])
+
+  const account = profile.data
+  // Thực thể hiệu lực: tài khoản có cả hai vai trò -> theo lựa chọn đã
+  // lưu (mặc định Chủ hàng); chỉ một vai trò -> cố định vai trò đó.
+  const entity: FreightEntity | null = !account
+    ? null
+    : account.is_shipper && account.is_carrier
+      ? (entitySel ?? 'SHIPPER')
+      : account.is_shipper
+        ? 'SHIPPER'
+        : account.is_carrier
+          ? 'CARRIER'
+          : null
+
+  // Badge đỏ trên "Chuyến của tôi": số chuyến thuộc nhóm "Cần xử lý"
+  // của THỰC THỂ đang chọn (cùng quy tắc bookingFilterGroup với danh
+  // sách chuyến; POD chỉ cần tải cho chuyến DELIVERED).
+  const badge = useLoad(async () => {
+    if (!account || !entity) return 0
+    try {
+      const driverCarrierIds = entity === 'CARRIER' ? await listMyDriverCarrierIds(me).catch(() => [] as string[]) : []
+      const rows =
+        entity === 'SHIPPER'
+          ? await listBookingsAsShipperAcct(me)
+          : [...(await listBookingsAsCarrierAcct(me)), ...(await listBookingsAsDriverAcct(driverCarrierIds))]
+      const byId = new Map(rows.map((b) => [b.id, b]))
+      let n = 0
+      for (const b of byId.values()) {
+        const side = accountActorSide(me, b.shipper_account_id, b.carrier_account_id, driverCarrierIds) ?? entity
+        let podStatus: PodStatus | null = null
+        if (b.status === 'DELIVERED') {
+          const pods = await listPods(b.id).catch(() => [] as PodRecord[])
+          podStatus = latestPod(pods)?.status ?? null
+        }
+        if (bookingFilterGroup(b.status, side, podStatus) === 'canxuly') n += 1
+      }
+      return n
+    } catch {
+      return 0
+    }
+  }, [me, entity, badgeKey, account?.updated_at])
 
   if (profile.error) {
     return (
@@ -77,16 +156,16 @@ function AccountGate({ me, displayName }: { me: string; displayName: string }) {
   }
   if (profile.loading && !profile.data) return <p className="text-slate-600">Đang tải hồ sơ của bạn…</p>
 
-  if (!profile.data) {
+  if (!account) {
     return (
       <div className="space-y-4">
         <Card className="space-y-3">
-          <h3 className="text-lg font-semibold">Đăng ký của tôi</h3>
+          <h3 className="text-lg font-semibold">Chào mừng tới Sàn vận tải</h3>
           <p className="text-slate-600">
-            Tài khoản của bạn chưa có thông tin đăng ký cho lớp trung gian giao tiếp. Mỗi tài khoản có một thông tin
-            đăng ký riêng của mình: xác định bạn là <strong>chủ kho</strong> (và tạo nội dung chủ kho: các kho của
-            bạn), đăng ký <strong>vận tải</strong> (đội xe của bạn), hoặc cả hai — không thông qua group. Group chỉ
-            là nơi trao đổi giữa chủ hàng và vận tải.
+            Tài khoản của bạn chưa có thông tin đăng ký cho Sàn vận tải. Mỗi tài khoản có một thông tin đăng ký
+            riêng của mình: xác định bạn là <strong>chủ hàng</strong> (và tạo nội dung chủ hàng: các kho của bạn),
+            đăng ký <strong>nhà xe</strong> (đội xe của bạn), hoặc cả hai — không thông qua group. Group chỉ là nơi
+            trao đổi giữa chủ hàng và nhà xe.
           </p>
           <p className="text-slate-600">
             Thông tin đăng ký là thông tin do bạn tự khai — các bên tự xác minh khi giao dịch; hệ thống không duyệt
@@ -109,22 +188,126 @@ function AccountGate({ me, displayName }: { me: string; displayName: string }) {
     )
   }
 
-  const ctx: FreightCtx = { me, account: profile.data }
+  const ctx: FreightCtx = { me, account }
+  const bothRoles = account.is_shipper && account.is_carrier
+  const pickEntity = (e: FreightEntity) => {
+    setEntitySel(e)
+    try {
+      localStorage.setItem(ENTITY_KEY, e)
+    } catch {
+      /* bỏ qua */
+    }
+  }
+  const actionNeeded = badge.data ?? 0
+
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap gap-2" role="tablist" aria-label="Mục tìm xe và chuyến">
-        {TABS.map((t) => (
-          <Button key={t.id} kind={tab === t.id ? 'primary' : 'secondary'} onClick={() => setTab(t.id)} aria-pressed={tab === t.id}>
-            {t.label}
+      {/* Hàng điều hướng chính: 2 mục lớn + công tắc thực thể (UI v2 A1) */}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button kind={view === 'san' ? 'primary' : 'secondary'} onClick={() => setView('san')} aria-pressed={view === 'san'}>
+          Sàn
+        </Button>
+        <span className="relative inline-flex">
+          <Button
+            kind={view === 'chuyen' ? 'primary' : 'secondary'}
+            onClick={() => setView('chuyen')}
+            aria-pressed={view === 'chuyen'}
+          >
+            Chuyến của tôi
           </Button>
-        ))}
+          {actionNeeded > 0 && (
+            <span
+              className="absolute -top-1.5 -right-1.5 rounded-full bg-red-600 px-1.5 text-xs font-bold text-white"
+              aria-label={`${actionNeeded} chuyến cần xử lý`}
+            >
+              {actionNeeded}
+            </span>
+          )}
+        </span>
+        {view === 'profile' && (
+          <span className="font-semibold text-slate-700">Hồ sơ &amp; Kết nối</span>
+        )}
+        <span className="ml-auto flex items-center gap-2">
+          {entity && (
+            <span className="text-sm text-slate-500">
+              Đang thao tác với vai <strong className="text-slate-700">{ENTITY_LABELS[entity]}</strong>
+              {bothRoles ? '' : ' (vai trò duy nhất)'}
+            </span>
+          )}
+          {bothRoles && entity && (
+            <span className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5" role="group" aria-label="Chuyển thực thể">
+              {(['SHIPPER', 'CARRIER'] as FreightEntity[]).map((e) => (
+                <button
+                  key={e}
+                  type="button"
+                  onClick={() => pickEntity(e)}
+                  aria-pressed={entity === e}
+                  className={`min-h-9 rounded-md px-3 text-sm font-medium ${
+                    entity === e ? 'bg-brand-600 text-white' : 'text-slate-600 hover:bg-slate-50'
+                  }`}
+                >
+                  {ENTITY_LABELS[e]}
+                </button>
+              ))}
+            </span>
+          )}
+        </span>
       </div>
-      {tab === 'account' && (
-        <AccountTab key={`a-${profile.data.updated_at}`} ctx={ctx} onAccountChanged={profile.reload} />
+
+      {view === 'san' && entity && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap gap-2" role="tablist" aria-label="Bảng tin của Sàn">
+            <Button kind={sanTab === 'timxe' ? 'primary' : 'secondary'} onClick={() => setSanTab('timxe')} aria-pressed={sanTab === 'timxe'}>
+              🔍 Tìm xe
+            </Button>
+            <Button kind={sanTab === 'timhang' ? 'primary' : 'secondary'} onClick={() => setSanTab('timhang')} aria-pressed={sanTab === 'timhang'}>
+              🚚 Tìm hàng
+            </Button>
+          </div>
+          {sanTab === 'timxe' && (
+            <LoadsTab key={`l-${entity}`} ctx={ctx} entity={entity} onGoBookings={() => setView('chuyen')} />
+          )}
+          {sanTab === 'timhang' && (
+            <Card className="space-y-2 py-6 text-center">
+              <p className="text-4xl" aria-hidden>
+                🚚
+              </p>
+              <h3 className="text-lg font-semibold">Bảng tin xe trống</h3>
+              <p className="text-slate-600">Bảng tin xe trống — nhà xe đăng xe đang chờ hàng tại đây.</p>
+              <p className="text-slate-500">
+                Sắp ra mắt ở đợt tiếp theo: nhà xe sẽ đăng được xe trống theo tuyến và khung giờ, chủ hàng bấm “Mời
+                chở” để chỉ định thẳng nhà xe đó.
+              </p>
+            </Card>
+          )}
+        </div>
       )}
-      {tab === 'loads' && <LoadsTab key="l" ctx={ctx} onGoBookings={() => setTab('bookings')} />}
-      {tab === 'bookings' && <BookingsTab key="b" ctx={ctx} />}
-      {tab === 'links' && <LinksTab key="k" ctx={ctx} />}
+
+      {view === 'chuyen' && entity && (
+        <BookingsTab
+          key={`b-${entity}`}
+          ctx={ctx}
+          entity={entity}
+          onAnyChange={() => setBadgeKey((k) => k + 1)}
+        />
+      )}
+
+      {view === 'profile' && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap gap-2" role="tablist" aria-label="Hồ sơ và kết nối">
+            <Button kind={profileTab === 'hoso' ? 'primary' : 'secondary'} onClick={() => setProfileTab('hoso')} aria-pressed={profileTab === 'hoso'}>
+              Hồ sơ của tôi
+            </Button>
+            <Button kind={profileTab === 'ketnoi' ? 'primary' : 'secondary'} onClick={() => setProfileTab('ketnoi')} aria-pressed={profileTab === 'ketnoi'}>
+              Kết nối &amp; đối tác
+            </Button>
+          </div>
+          {profileTab === 'hoso' && (
+            <AccountTab key={`a-${account.updated_at}`} ctx={ctx} onAccountChanged={profile.reload} />
+          )}
+          {profileTab === 'ketnoi' && <LinksTab key="k" ctx={ctx} />}
+        </div>
+      )}
     </div>
   )
 }
