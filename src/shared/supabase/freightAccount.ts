@@ -172,6 +172,8 @@ export interface DiscoverLoad {
 
 /** Chuyến theo mô hình tài khoản (bảng freight_bookings, mô hình tài khoản). */
 export type AcctBooking = Booking & {
+  /** Cột updated_at có thật trên freight_bookings (trigger touch) — các query đều select('*'). */
+  updated_at: string
   shipper_account_id: string | null
   carrier_account_id: string | null
   my_vehicle_id: string | null

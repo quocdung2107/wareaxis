@@ -1,5 +1,4 @@
 import { Fragment } from 'react'
-import { Notice } from '../../shared/ui/ui'
 import { SELF_DECLARED_LABEL } from '../../domain/freight/profile'
 import {
   BOOKING_STATUS_LABELS,
@@ -76,13 +75,18 @@ export function MinePill() {
  * phiên xanh dương / xanh lá theo hash đơn giản của tên (tổng mã ký
  * tự) — cùng một đơn vị luôn cùng một màu ở mọi thẻ.
  */
-export function FeedAvatar({ name }: { name: string }) {
+export function FeedAvatar({ name, small = false }: { name: string; small?: boolean }) {
   const trimmed = name.trim()
   let hash = 0
   for (let i = 0; i < trimmed.length; i++) hash += trimmed.charCodeAt(i)
   const tone = hash % 2 === 0 ? 'bg-blue-100 text-blue-700' : 'bg-green-100 text-green-700'
   return (
-    <span aria-hidden className={`flex h-8 w-8 flex-none items-center justify-center rounded-full text-[13px] font-bold ${tone}`}>
+    <span
+      aria-hidden
+      className={`flex flex-none items-center justify-center rounded-full font-bold ${tone} ${
+        small ? 'h-7 w-7 text-[11px]' : 'h-8 w-8 text-[13px]'
+      }`}
+    >
       {trimmed.charAt(0).toUpperCase() || '?'}
     </span>
   )
@@ -117,23 +121,29 @@ export function BookingProgress({ status, full = false }: { status: BookingStatu
   const miniLabel = BOOKING_STATUS_LABELS[status].replace(/\s*\(.*\)$/, '')
 
   if (!full) {
+    // UI-6: bản mini FULL-WIDTH — thanh (chấm + đoạn nối flex-1) chiếm
+    // phần rộng còn lại của thẻ, nhãn trạng thái giữ bên phải.
     return (
-      <div className="flex items-center" aria-label={`Tiến trình chuyến: ${miniLabel}`}>
-        {[0, 1, 2, 3, 4, 5].map((i) => (
-          <Fragment key={i}>
-            <span className={`h-2.5 w-2.5 flex-none rounded-full ${dotClass(i)}`} />
-            {i < 5 && <span className={`h-0.5 w-5 flex-none ${lineClass(i)}`} />}
-          </Fragment>
-        ))}
-        <span className="ml-2 text-xs text-slate-500">{miniLabel}</span>
+      <div className="flex w-full items-center" aria-label={`Tiến trình chuyến: ${miniLabel}`}>
+        <div className="flex flex-1 items-center">
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <Fragment key={i}>
+              <span className={`h-3 w-3 flex-none rounded-full ${dotClass(i)}`} />
+              {i < 5 && <span className={`h-0.5 flex-1 ${lineClass(i)}`} />}
+            </Fragment>
+          ))}
+        </div>
+        <span className="ml-3 whitespace-nowrap text-xs text-slate-500">{miniLabel}</span>
       </div>
     )
   }
+  // UI-6: bản đầy đủ — mỗi mốc là một cột flex-1 (chấm căn giữa + nhãn
+  // dưới), đoạn nối flex-1: thanh trải đều hết bề ngang card.
   return (
-    <div className="flex items-start" aria-label={`Tiến trình chuyến: ${miniLabel}`}>
+    <div className="flex w-full items-start" aria-label={`Tiến trình chuyến: ${miniLabel}`}>
       {PROGRESS_SHORT.map((label, i) => (
         <Fragment key={label}>
-          <div className="flex w-12 flex-none flex-col items-center gap-1 text-center">
+          <div className="flex flex-1 flex-col items-center gap-1 text-center">
             <span className={`h-3 w-3 rounded-full ${dotClass(i)}`} />
             <span
               className={`text-[11px] leading-tight ${
@@ -153,9 +163,13 @@ export function BookingProgress({ status, full = false }: { status: BookingStatu
 /** Nhãn đầy đủ của 6 mốc tiến trình (dùng khi cần hiển thị dạng chữ). */
 export const BOOKING_PROGRESS_LABELS = PROGRESS_FULL
 
-/** Nhãn tự khai cố định — bắt buộc xuất hiện ở mọi màn hình hồ sơ đối tác (Bản A mục 0.2). */
+/**
+ * Nhãn tự khai cố định — bắt buộc xuất hiện ở mọi màn hình hồ sơ đối
+ * tác (Bản A mục 0.2). UI-6: thu gọn thành một dòng nhỏ (trước là dải
+ * cảnh báo vàng to chiếm chỗ) — giữ nguyên câu chữ pháp lý.
+ */
 export function SelfDeclaredNote() {
-  return <Notice kind="warn">{SELF_DECLARED_LABEL}</Notice>
+  return <p className="rounded-md bg-slate-100/60 px-3 py-1.5 text-xs text-slate-500">ℹ️ {SELF_DECLARED_LABEL}</p>
 }
 
 /**

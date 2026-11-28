@@ -88,3 +88,26 @@ export function validateLoadInput(i: LoadInput): string[] {
   }
   return errs
 }
+
+/**
+ * Dòng tuyến rút gọn cho thẻ gọn / tiêu đề chi tiết (UI-6): mỗi phía
+ * ưu tiên TỈNH, thiếu tỉnh mới lấy địa chỉ (cắt khoảng trắng thừa).
+ * Phía nào trống hẳn thì BỎ phía đó — không in "—" (trông như lỗi dữ
+ * liệu trên thẻ). Cả hai phía trống → "Chưa rõ tuyến"; chỉ một phía
+ * có dữ liệu → in mình phía đó.
+ */
+export function formatRouteLine(
+  pickupProvince: string | null | undefined,
+  pickupAddress: string | null | undefined,
+  deliveryProvince: string | null | undefined,
+  deliveryAddress: string | null | undefined,
+): string {
+  const side = (province: string | null | undefined, address: string | null | undefined) =>
+    province?.trim() || address?.trim() || ''
+  const from = side(pickupProvince, pickupAddress)
+  const to = side(deliveryProvince, deliveryAddress)
+  if (from && to) return `${from} → ${to}`
+  if (from) return from
+  if (to) return to
+  return 'Chưa rõ tuyến'
+}

@@ -59,6 +59,7 @@ import {
   type CompletionBlock,
 } from '../../domain/freight/booking'
 import { accountActorSide } from '../../domain/freight/account'
+import { formatRouteLine } from '../../domain/freight/load'
 import {
   POD_STATUS_LABELS,
   canRespondPod,
@@ -88,6 +89,7 @@ import {
   BookingProgress,
   BookingStatusChip,
   CARD_CLASS,
+  FeedAvatar,
   SelfDeclaredNote,
   TONE_CLASSES,
   fmtDate,
@@ -321,8 +323,18 @@ export default function BookingsTab({
   )
 }
 
-/** Dòng "bước tiếp theo" ngắn trên thẻ gọn — suy từ trạng thái + phía + POD. */
-function nextStepText(status: BookingStatus, side: BookingSide, podStatus: PodStatus | null): string {
+/**
+ * Dòng "bước tiếp theo" ngắn trên thẻ gọn — suy từ trạng thái + phía +
+ * POD. Với các trạng thái đã kết thúc (UI-6), kèm mốc thời gian gần
+ * nhất của chuyến (`stamp`, đã định dạng sẵn) thay cho câu cụt lủn:
+ * "✓ Đã hoàn thành · {giờ}", "Đã huỷ · {giờ}", "Đã từ chối · {giờ}".
+ */
+function nextStepText(
+  status: BookingStatus,
+  side: BookingSide,
+  podStatus: PodStatus | null,
+  stamp?: string | null,
+): string {
   switch (status) {
     case 'PENDING_CONFIRM':
       return side === 'CARRIER' ? 'Chờ bạn xác nhận chỉ định này.' : 'Đang chờ nhà xe xác nhận chỉ định.'
@@ -345,13 +357,17 @@ function nextStepText(status: BookingStatus, side: BookingSide, podStatus: PodSt
     case 'DISPUTED':
       return 'Hai bên tự trao đổi để xử lý điểm chưa khớp.'
     case 'COMPLETED':
-      return 'Chuyến đã hoàn thành.'
+      return stamp ? `✓ Đã hoàn thành · ${stamp}` : 'Chuyến đã hoàn thành.'
     case 'CANCELLED':
-      return 'Chuyến đã huỷ.'
+      return stamp ? `Đã huỷ · ${stamp}` : 'Chuyến đã huỷ.'
     case 'DECLINED':
-      return 'Nhà xe đã từ chối chỉ định.'
+      return stamp ? `Đã từ chối · ${stamp}` : 'Nhà xe đã từ chối chỉ định.'
   }
 }
+
+/** Pill SĐT bấm gọi (tel:) trên thẻ gọn (UI-6) — dùng cho cả đối tác và tài xế. */
+const TEL_PILL_CLASS =
+  'inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-50 px-2 py-0.5 text-xs font-medium text-slate-700'
 
 const COMPLETE_BLOCK_TEXT: Record<CompletionBlock, string> = {
   pod_not_confirmed: 'Cần xác nhận POD trong tab “POD & Cước” của chi tiết chuyến trước khi hoàn thành.',
@@ -402,6 +418,9 @@ function BookingCompactCard({
   const firstAction = actions[0] ?? null
   const completeBlock: CompletionBlock | null =
     firstAction?.to === 'COMPLETED' ? completionBlockReason(podStatus, recordPaymentStatus) : null
+  // Mốc thời gian gần nhất của chuyến cho dòng trạng thái kết thúc
+  // (UI-6): ưu tiên updated_at, rồi giờ giao thực tế, rồi giờ tạo.
+  const stamp = fmtDateTime(b.updated_at || b.delivered_at_actual || b.created_at)
 
   async function act(to: BookingStatus) {
     setErr('')
@@ -449,42 +468,40 @@ function BookingCompactCard({
       </div>
       {load ? (
         <p className="text-[15.5px] font-semibold text-slate-800">
-          {load.pickup_province ?? load.pickup_address ?? '—'} → {load.delivery_province ?? load.delivery_address ?? '—'}
+          {formatRouteLine(load.pickup_province, load.pickup_address, load.delivery_province, load.delivery_address)}
           <span className="font-normal text-slate-600"> · {load.goods_desc}</span>
         </p>
       ) : (
         <p className="text-slate-500">Không đọc được thông tin tải của chuyến này.</p>
       )}
       <BookingProgress status={b.status} />
-      <p className="text-slate-600">
-        {counterpartyLabel}: <span className="font-medium text-slate-800">{counterpartyName}</span>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-slate-600">
+        <FeedAvatar name={counterpartyName} small />
+        <span>
+          {counterpartyLabel}: <span className="font-medium text-slate-800">{counterpartyName}</span>
+        </span>
         {counterparty?.contact_phone && (
-          <>
-            {' · '}
-            <a className="underline" href={`tel:${counterparty.contact_phone.replace(/\s/g, '')}`}>
-              {counterparty.contact_phone}
+          <a className={TEL_PILL_CLASS} href={`tel:${counterparty.contact_phone.replace(/\s/g, '')}`}>
+            ☎ {counterparty.contact_phone}
+          </a>
+        )}
+      </div>
+      {selfHaul ? (
+        <p className="text-slate-400">Tự vận chuyển bằng xe của đơn vị</p>
+      ) : b.my_vehicle_id || b.my_driver_id ? (
+        <p className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-slate-600">
+          <span>
+            🚚 {vehicle?.plate ?? '—'} · 👤 {driver?.full_name ?? '—'}
+          </span>
+          {driver?.phone && (
+            <a className={TEL_PILL_CLASS} href={`tel:${driver.phone.replace(/\s/g, '')}`}>
+              ☎ {driver.phone}
             </a>
-          </>
-        )}
-        {(b.my_vehicle_id || b.my_driver_id) && (
-          <>
-            {' · Xe: '}
-            {vehicle?.plate ?? '—'}
-            {' · Tài xế: '}
-            {driver?.full_name ?? '—'}
-            {driver?.phone && (
-              <>
-                {' '}
-                <a className="underline" href={`tel:${driver.phone.replace(/\s/g, '')}`}>
-                  {driver.phone}
-                </a>
-              </>
-            )}
-          </>
-        )}
-      </p>
+          )}
+        </p>
+      ) : null}
       <div className="flex flex-wrap items-center gap-2 pt-1">
-        <span className="text-slate-500">{nextStepText(b.status, side, podStatus)}</span>
+        <span className="text-slate-500">{nextStepText(b.status, side, podStatus, stamp)}</span>
         <span className="ml-auto flex flex-wrap gap-2">
           {podPendingConfirm ? (
             <Button kind="primary" onClick={() => onOpenDetail('docs')}>
@@ -695,6 +712,11 @@ function BookingDetail({
         {selfHaul && <span className="text-slate-500">(tự vận chuyển)</span>}
         {side === 'DRIVER' && <span className="text-slate-500">(bạn là tài xế của chuyến này)</span>}
       </div>
+      {load && (
+        <p className="text-[15.5px] font-semibold text-slate-800">
+          {formatRouteLine(load.pickup_province, load.pickup_address, load.delivery_province, load.delivery_address)}
+        </p>
+      )}
       {load ? (
         <p className="text-slate-600">
           {load.goods_desc} · Lấy: {load.pickup_address ?? load.pickup_province ?? '—'} → Giao: {load.delivery_address ?? load.delivery_province ?? '—'}

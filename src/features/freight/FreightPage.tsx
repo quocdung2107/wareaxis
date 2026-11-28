@@ -244,9 +244,10 @@ function AccountGate({
         )}
         <span className="ml-auto flex items-center gap-2 pb-1.5">
           {entity && (
-            <span className="text-sm text-slate-500">
-              Đang thao tác với vai <strong className="text-slate-700">{ENTITY_LABELS[entity]}</strong>
-              {bothRoles ? '' : ' (vai trò duy nhất)'}
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 text-xs text-slate-600">
+              Vai trò: <strong className="font-semibold text-slate-800">{ENTITY_LABELS[entity]}</strong>
+              {account.display_name && <span>· {account.display_name}</span>}
+              {!bothRoles && <span className="text-slate-400">(vai trò duy nhất)</span>}
             </span>
           )}
           {bothRoles && entity && (
