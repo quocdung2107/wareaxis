@@ -121,11 +121,14 @@ export default function App() {
   if (mode === 'vantai') {
     return (
       <div className="flex min-h-dvh flex-col bg-slate-50">
-        <header className="no-print flex items-center gap-3 border-b border-slate-200 bg-white px-4 py-3 md:px-6">
-          <h1 className="min-w-0 flex-1 text-2xl font-bold">🚚 Sàn vận tải</h1>
+        <header className="no-print flex items-center gap-3 bg-slate-900 px-4 py-3 text-white md:px-6">
+          <h1 className="flex min-w-0 flex-1 items-baseline gap-2.5">
+            <span className="text-lg font-bold tracking-[0.3px]">WareAxis</span>
+            <span className="truncate text-[15px] text-slate-300">🚚 Sàn vận tải</span>
+          </h1>
           <span
             role="status"
-            className={`inline-flex min-h-8 items-center gap-1.5 rounded-full px-3 text-sm font-medium ${online ? 'bg-brand-50 text-brand-800' : 'bg-amber-100 text-amber-900'}`}
+            className={`inline-flex min-h-8 items-center gap-1.5 rounded-full px-3 text-sm font-medium ${online ? 'bg-white/10 text-slate-100' : 'bg-amber-400/20 text-amber-200'}`}
           >
             <Icon name="dot" size={10} />
             {online ? 'Trực tuyến' : 'Ngoại tuyến'}

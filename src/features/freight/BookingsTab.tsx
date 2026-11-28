@@ -85,8 +85,11 @@ import {
 } from '../../domain/freight/location'
 import { compressImage } from '../orders/imageUtils'
 import {
+  BookingProgress,
   BookingStatusChip,
+  CARD_CLASS,
   SelfDeclaredNote,
+  TONE_CLASSES,
   fmtDate,
   fmtDateTime,
   fmtMoney,
@@ -261,7 +264,7 @@ export default function BookingsTab({
   return (
     <div className="space-y-4">
       <SelfDeclaredNote />
-      <div className="flex flex-wrap gap-2" role="tablist" aria-label="Lọc chuyến theo trạng thái">
+      <div className="flex flex-wrap gap-1.5" role="tablist" aria-label="Lọc chuyến theo trạng thái">
         {FILTER_TABS.map((t) => {
           const n = t.id === 'all' ? mine.length : counts[t.id]
           const active = activeGroup === t.id
@@ -272,22 +275,18 @@ export default function BookingsTab({
               role="tab"
               aria-selected={active}
               onClick={() => setGroupSel(t.id)}
-              className={`inline-flex min-h-11 items-center gap-1.5 rounded-full px-4 py-2 text-base font-medium ${
-                active ? 'bg-brand-600 text-white' : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+              className={`inline-flex items-center gap-1.5 rounded-full border px-3.5 py-1.5 text-sm ${
+                active
+                  ? 'border-slate-900 bg-slate-900 font-semibold text-white'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
               }`}
             >
               {t.label}
-              <span
-                className={`rounded-full px-1.5 text-sm font-semibold ${
-                  t.id === 'canxuly' && n > 0
-                    ? 'bg-red-600 text-white'
-                    : active
-                      ? 'bg-white/25 text-white'
-                      : 'bg-slate-100 text-slate-600'
-                }`}
-              >
-                {n}
-              </span>
+              {t.id === 'canxuly' && n > 0 ? (
+                <span className="rounded-full bg-red-600 px-1.5 text-[11px] font-bold text-white">{n}</span>
+              ) : (
+                <span className={active ? 'font-semibold text-white/75' : 'font-semibold text-slate-400'}>· {n}</span>
+              )}
             </button>
           )
         })}
@@ -439,21 +438,24 @@ function BookingCompactCard({
   }
 
   return (
-    <div className="space-y-1 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+    <div className={`space-y-1.5 ${CARD_CLASS}`}>
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-semibold">{b.code}</span>
         <BookingStatusChip status={b.status} />
         {selfHaul && <span className="text-slate-500">(tự vận chuyển)</span>}
-        {b.price_agreed != null && <span className="ml-auto font-medium">Giá chốt {fmtMoney(b.price_agreed)}</span>}
+        {b.price_agreed != null && (
+          <span className="ml-auto font-bold text-green-700">Giá chốt {fmtMoney(b.price_agreed)}</span>
+        )}
       </div>
       {load ? (
-        <p className="font-medium">
+        <p className="text-[15.5px] font-semibold text-slate-800">
           {load.pickup_province ?? load.pickup_address ?? '—'} → {load.delivery_province ?? load.delivery_address ?? '—'}
           <span className="font-normal text-slate-600"> · {load.goods_desc}</span>
         </p>
       ) : (
         <p className="text-slate-500">Không đọc được thông tin tải của chuyến này.</p>
       )}
+      <BookingProgress status={b.status} />
       <p className="text-slate-600">
         {counterpartyLabel}: <span className="font-medium text-slate-800">{counterpartyName}</span>
         {counterparty?.contact_phone && (
@@ -674,10 +676,11 @@ function BookingDetail({
       <div>
         <Button kind="secondary" onClick={onBack}>← Quay lại danh sách</Button>
       </div>
+      <div className={`${CARD_CLASS} space-y-2`}>
       <div className="flex flex-wrap items-baseline gap-2">
         <span className="text-lg font-semibold">{b.code}</span>
         <BookingStatusChip status={b.status} />
-        {b.price_agreed != null && <span className="text-slate-600">Giá chốt {fmtMoney(b.price_agreed)}</span>}
+        {b.price_agreed != null && <span className="font-bold text-green-700">Giá chốt {fmtMoney(b.price_agreed)}</span>}
         <span className="text-slate-600">
           {counterpartyLabel}: <span className="font-medium text-slate-800">{counterpartyName}</span>
           {counterparty?.contact_phone && (
@@ -719,6 +722,7 @@ function BookingDetail({
         </p>
       )}
       {b.status === 'CANCELLED' && b.cancel_reason && <p className="text-slate-600">Lý do huỷ: {b.cancel_reason}</p>}
+      <BookingProgress status={b.status} full />
       {err && <Notice kind="error">{err}</Notice>}
 
       {canAssignVD && (
@@ -767,17 +771,28 @@ function BookingDetail({
       {b.status === 'PENDING_CONFIRM' && side === 'SHIPPER' && (
         <p className="text-slate-500">Đang chờ nhà xe xác nhận. Muốn rút chỉ định: huỷ tải ở mục “Sàn”.</p>
       )}
+      </div>
 
-      <div className="flex flex-wrap gap-2 border-t border-slate-200 pt-3" role="tablist" aria-label="Chi tiết chuyến">
+      <div className="flex flex-wrap gap-1 border-b-2 border-slate-200" role="tablist" aria-label="Chi tiết chuyến">
         {DETAIL_TABS.map((t) => (
-          <Button key={t.id} kind={tab === t.id ? 'primary' : 'secondary'} onClick={() => setTab(t.id)} aria-pressed={tab === t.id}>
+          <button
+            key={t.id}
+            type="button"
+            onClick={() => setTab(t.id)}
+            aria-pressed={tab === t.id}
+            className={`-mb-[2px] border-b-2 px-3 py-2 text-[15px] ${
+              tab === t.id
+                ? 'border-blue-600 font-semibold text-blue-600'
+                : 'border-transparent text-slate-500 hover:text-slate-700'
+            }`}
+          >
             {t.label}
-          </Button>
+          </button>
         ))}
       </div>
 
       {tab === 'events' && (
-        <div className="space-y-1">
+        <div className={`${CARD_CLASS} space-y-1`}>
           {events.loading && <p className="text-slate-500">Đang tải sự kiện…</p>}
           {events.error && <Notice kind="error">{events.error}</Notice>}
           {events.data?.length === 0 && <p className="text-slate-500">Chưa có sự kiện nào.</p>}
@@ -961,7 +976,7 @@ function TripDocsPanel({
   }
 
   return (
-    <div className="space-y-3 rounded-lg bg-slate-50 p-3">
+    <div className={`${CARD_CLASS} space-y-3`}>
       {err && <Notice kind="error">{err}</Notice>}
       {docs.error && <Notice kind="error">{docs.error}</Notice>}
       {!docs.data && !docs.error && <p className="text-slate-500">Đang tải POD & cước…</p>}
@@ -1007,7 +1022,11 @@ function TripDocsPanel({
         {latest && (
           <div className="space-y-1">
             <p className="text-slate-600">
-              <span className="rounded bg-slate-100 px-2 py-0.5 text-sm">{POD_STATUS_LABELS[latest.status]}</span>{' '}
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${TONE_CLASSES[latest.status === 'CONFIRMED' ? 'green' : latest.status === 'REJECTED' ? 'red' : 'amber']}`}
+              >
+                {POD_STATUS_LABELS[latest.status]}
+              </span>{' '}
               Người nhận: <span className="font-medium text-slate-800">{latest.receiver_name}</span> · Nộp lúc{' '}
               {fmtDateTime(latest.submitted_at)}
               {latest.packages_delivered != null ? ` · Số kiện đã giao: ${latest.packages_delivered}` : ''}
@@ -1330,7 +1349,7 @@ function TripLocationPanel({
   if (!running && locations.length === 0) return null
 
   return (
-    <div className="space-y-2 rounded-lg bg-slate-50 p-3">
+    <div className={`${CARD_CLASS} space-y-2`}>
       <h4 className="font-semibold">Vị trí chuyến (GPS)</h4>
       {locs.error && <Notice kind="error">{locs.error}</Notice>}
       {canShare && running && (
@@ -1408,14 +1427,14 @@ function BookingReviewBlock({
   const theirs = reviews.data?.find((r) => r.reviewee_account_id === ctx.me) ?? null
 
   return (
-    <div className="space-y-1 rounded-lg bg-slate-50 p-3">
+    <div className={`${CARD_CLASS} space-y-1`}>
       <h4 className="font-semibold">Đánh giá đối tác (tham khảo)</h4>
       {reviews.error && <Notice kind="error">{reviews.error}</Notice>}
       {!reviews.data && !reviews.error && <p className="text-slate-500">Đang tải đánh giá…</p>}
       {reviews.data &&
         (mine ? (
           <p className="text-slate-600">
-            Đánh giá của bạn về {counterpartyName}: <span className="text-amber-500">{starsText(mine.stars)}</span>
+            Đánh giá của bạn về {counterpartyName}: <span className="text-amber-600">{starsText(mine.stars)}</span>
             {mine.comment ? ` — “${mine.comment}”` : ''}
           </p>
         ) : (
@@ -1428,7 +1447,7 @@ function BookingReviewBlock({
         ))}
       {theirs && (
         <p className="text-slate-600">
-          {counterpartyName} đánh giá bạn: <span className="text-amber-500">{starsText(theirs.stars)}</span>
+          {counterpartyName} đánh giá bạn: <span className="text-amber-600">{starsText(theirs.stars)}</span>
           {theirs.comment ? ` — “${theirs.comment}”` : ''}
         </p>
       )}
@@ -1500,7 +1519,7 @@ function ReviewDialog({
               key={n}
               type="button"
               aria-label={`${n} sao`}
-              className={`text-3xl leading-none ${n <= stars ? 'text-amber-500' : 'text-slate-300'}`}
+              className={`text-3xl leading-none ${n <= stars ? 'text-amber-600' : 'text-slate-300'}`}
               onClick={() => setStars(n)}
             >
               ★

@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 import {
   BOOKING_STATUSES,
   bookingFilterGroup,
+  bookingProgressStep,
   bookingStatusTone,
   type BookingSide,
 } from '../src/domain/freight/booking.ts'
@@ -87,5 +88,31 @@ describe('bookingStatusTone — đủ 6 nhóm màu theo thiết kế mục 3.7',
   it('mọi trạng thái đều có tông thuộc 6 nhóm', () => {
     const tones = new Set(['amber', 'blue', 'teal', 'green', 'red', 'gray'])
     for (const s of BOOKING_STATUSES) assert.ok(tones.has(bookingStatusTone(s)), s)
+  })
+})
+
+describe('bookingProgressStep — số mốc đã hoàn thành trên thanh tiến trình 6 mốc (UI-5)', () => {
+  it('ánh xạ từng trạng thái sang đúng số mốc', () => {
+    assert.equal(bookingProgressStep('PENDING_CONFIRM'), 0)
+    assert.equal(bookingProgressStep('BOOKED'), 1)
+    assert.equal(bookingProgressStep('ARRIVED_PICKUP'), 1)
+    assert.equal(bookingProgressStep('PICKED_UP'), 2)
+    assert.equal(bookingProgressStep('IN_TRANSIT'), 2)
+    assert.equal(bookingProgressStep('ARRIVED_DELIVERY'), 3)
+    assert.equal(bookingProgressStep('DELIVERED'), 4)
+    assert.equal(bookingProgressStep('POD_CONFIRMED'), 5)
+    assert.equal(bookingProgressStep('COMPLETED'), 6)
+    // Tranh chấp đóng băng ở mốc đã giao hàng.
+    assert.equal(bookingProgressStep('DISPUTED'), 4)
+    // Huỷ / từ chối: không mốc nào hoàn thành.
+    assert.equal(bookingProgressStep('CANCELLED'), 0)
+    assert.equal(bookingProgressStep('DECLINED'), 0)
+  })
+
+  it('mọi trạng thái đều cho số mốc trong khoảng 0..6', () => {
+    for (const s of BOOKING_STATUSES) {
+      const n = bookingProgressStep(s)
+      assert.ok(Number.isInteger(n) && n >= 0 && n <= 6, s)
+    }
   })
 })

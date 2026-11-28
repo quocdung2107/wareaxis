@@ -53,6 +53,7 @@ import {
   effectiveBidStatus,
   isBidLive,
   validateBidInput,
+  type BidStatus,
 } from '../../domain/freight/bid'
 import { linkedAccountIds } from '../../domain/freight/account'
 import { formatRatingSummary } from '../../domain/freight/review'
@@ -65,7 +66,10 @@ import {
 } from '../../domain/freight/vehiclePost'
 import { loadMatchesRoutes, postMatchesLoads } from '../../domain/freight/routeMatch'
 import {
+  CARD_CLASS,
+  FeedAvatar,
   LoadStatusChip,
+  MinePill,
   SelfDeclaredNote,
   TONE_CLASSES,
   fmtDateTime,
@@ -82,6 +86,21 @@ const wrap = <T,>(p: Promise<T>): Promise<T> =>
   p.catch((e) => {
     throw new Error(freightAcctErrText(e))
   })
+
+const BID_TONES: Record<BidStatus, string> = {
+  PENDING: TONE_CLASSES.amber,
+  ACCEPTED: TONE_CLASSES.green,
+  REJECTED: TONE_CLASSES.red,
+  WITHDRAWN: TONE_CLASSES.gray,
+  EXPIRED: TONE_CLASSES.gray,
+}
+
+/** Chip trạng thái chào giá có màu (UI-5 — cùng hệ pill với chip chuyến/tải). */
+function BidStatusPill({ status }: { status: BidStatus }) {
+  return (
+    <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${BID_TONES[status]}`}>{BID_STATUS_LABELS[status]}</span>
+  )
+}
 
 export default function LoadsTab({
   ctx,
@@ -196,13 +215,19 @@ export default function LoadsTab({
         </div>
         {entity === 'CARRIER' && (
           <div className="flex flex-wrap items-center gap-2">
-            <Button
-              kind={routeMatchOn ? 'primary' : 'secondary'}
+            <button
+              type="button"
               disabled={activeRoutes.length === 0}
               onClick={() => setRouteMatchOn((v) => !v)}
+              aria-pressed={routeMatchOn}
+              className={`inline-flex min-h-11 items-center justify-center rounded-lg px-4 py-2 text-base disabled:opacity-50 ${
+                routeMatchOn
+                  ? 'border border-blue-600 bg-blue-50 font-semibold text-blue-700'
+                  : 'border border-slate-300 bg-white text-slate-700'
+              }`}
             >
               ⚡ Khớp tuyến của tôi
-            </Button>
+            </button>
             {activeRoutes.length === 0 ? (
               <span className="text-slate-500">
                 Khai tuyến đường trong Hồ sơ để lọc nhanh các tải khớp tuyến.
@@ -256,11 +281,11 @@ export default function LoadsTab({
       </section>
 
       {entity === 'SHIPPER' && (
-        <Card className="space-y-3">
+        <Card className="space-y-3 border border-slate-200">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-lg font-semibold">Tải của tôi</h3>
             {totalPendingOnMine > 0 && (
-              <span className="rounded bg-amber-100 px-2 py-0.5 text-sm font-medium text-amber-800">
+              <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${TONE_CLASSES.amber}`}>
                 Đang có {totalPendingOnMine} chào giá chờ chốt
               </span>
             )}
@@ -486,11 +511,11 @@ function MyBidsCard({
   }
 
   return (
-    <Card className="space-y-3">
+    <Card className="space-y-3 border border-slate-200">
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="text-lg font-semibold">Chào giá của tôi</h3>
         {acceptedCount > 0 && (
-          <span className="rounded bg-emerald-100 px-2 py-0.5 text-sm font-medium text-emerald-800">
+          <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${TONE_CLASSES.green}`}>
             {acceptedCount} chào giá đã được chốt thành chuyến
           </span>
         )}
@@ -506,7 +531,7 @@ function MyBidsCard({
             <div className="flex flex-wrap items-baseline gap-2">
               <span className="font-semibold">{load?.code ?? 'Tải đã đóng'}</span>
               {load && <span className="font-medium">{load.goods_desc}</span>}
-              <span className="rounded bg-slate-100 px-2 py-0.5 text-sm">{BID_STATUS_LABELS[eff]}</span>
+              <BidStatusPill status={eff} />
               <span className="font-medium">{fmtMoney(b.bid_price)}</span>
             </div>
             <p className="text-slate-600">
@@ -938,42 +963,49 @@ function MyLoadCard({
   }
 
   return (
-    <div className="space-y-2 rounded-xl border border-slate-200 p-3">
-      <div className="flex flex-wrap items-baseline gap-2">
+    <div className={`space-y-1.5 ${CARD_CLASS}`}>
+      <div className="flex flex-wrap items-center gap-2">
         <span className="font-semibold">{load.code}</span>
-        <span className="font-medium">{load.goods_desc}</span>
+        <MinePill />
         <LoadStatusChip status={load.status} />
-        <span className="text-slate-600">{LOAD_VISIBILITY_LABELS[load.visibility]}</span>
-        {load.open_for_bids && (
-          <span className="rounded bg-sky-100 px-2 py-0.5 text-sm font-medium text-sky-800">Đang mở chào giá</span>
-        )}
         {pendingBids > 0 && (
-          <span className="rounded bg-amber-100 px-2 py-0.5 text-sm font-medium text-amber-800">
+          <span className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${TONE_CLASSES.amber}`}>
             {pendingBids} chào giá chờ chốt
           </span>
         )}
-        {load.asking_price != null && <span className="text-slate-600">Giá mong muốn {fmtMoney(load.asking_price)}</span>}
-        {load.order_id && <span className="text-slate-500">· Có gắn đơn trong group</span>}
+        <span className="ml-auto text-sm text-slate-400">
+          {LOAD_VISIBILITY_LABELS[load.visibility]}
+          {load.open_for_bids ? ' · Đang mở chào giá' : ''}
+        </span>
       </div>
-      <p className="text-slate-600">
+      <p className="text-[15.5px] font-semibold text-slate-800">
         {load.pickup_province ?? load.pickup_address ?? '—'} → {load.delivery_province ?? load.delivery_address ?? '—'}
+      </p>
+      <p className="text-slate-600">
+        {load.goods_desc}
         {load.weight_kg ? ` · ${load.weight_kg} kg` : ''}
         {load.packages ? ` · ${load.packages} kiện` : ''}
         {load.pickup_window_from ? ` · Lấy từ ${fmtDateTime(load.pickup_window_from)}` : ''}
         {load.expires_at ? ` · Đăng đến ${fmtDateTime(load.expires_at)}` : ''}
+        {load.order_id ? ' · Có gắn đơn trong group' : ''}
       </p>
       {err && <Notice kind="error">{err}</Notice>}
-      <div className="flex flex-wrap gap-2">
-        {open && <Button onClick={() => setAssignOpen(true)}>Chỉ định nhà xe</Button>}
-        {(pendingBids > 0 || (open && load.open_for_bids)) && (
-          <Button kind="secondary" onClick={() => setBidsOpen(true)}>Xem chào giá{pendingBids > 0 ? ` (${pendingBids})` : ''}</Button>
+      <div className="flex flex-wrap items-center gap-2 pt-1">
+        {load.asking_price != null && (
+          <span className="font-bold text-green-700">Giá mong muốn: {fmtMoney(load.asking_price)}</span>
         )}
-        {(open || load.status === 'ASSIGNED' || load.status === 'BOOKED') && (
-          <Button kind="secondary" onClick={() => setShareOpen(true)}>Chia sẻ vào group</Button>
-        )}
-        {cancellable && (
-          <Button kind="secondary" onClick={cancel}>Huỷ tải</Button>
-        )}
+        <span className="ml-auto flex flex-wrap gap-2">
+          {open && <Button onClick={() => setAssignOpen(true)}>Chỉ định nhà xe</Button>}
+          {(pendingBids > 0 || (open && load.open_for_bids)) && (
+            <Button kind="secondary" onClick={() => setBidsOpen(true)}>Xem chào giá{pendingBids > 0 ? ` (${pendingBids})` : ''}</Button>
+          )}
+          {(open || load.status === 'ASSIGNED' || load.status === 'BOOKED') && (
+            <Button kind="secondary" onClick={() => setShareOpen(true)}>Chia sẻ vào group</Button>
+          )}
+          {cancellable && (
+            <Button kind="secondary" onClick={cancel}>Huỷ tải</Button>
+          )}
+        </span>
       </div>
       {bidsOpen && (
         <LoadBidsDialog
@@ -1155,7 +1187,7 @@ function LoadBidsDialog({
             <div className="flex flex-wrap items-baseline gap-2">
               <span className="font-semibold">{carrier?.display_name ?? 'Nhà xe'}</span>
               {carrier?.province && <span className="text-slate-600">{carrier.province}</span>}
-              <span className="rounded bg-slate-100 px-2 py-0.5 text-sm">{BID_STATUS_LABELS[eff]}</span>
+              <BidStatusPill status={eff} />
               <span className="font-semibold">{fmtMoney(b.bid_price)}</span>
             </div>
             <p className="text-slate-600">
@@ -1349,41 +1381,49 @@ function DiscoverRow({
 }) {
   const posterName = load.poster_display_name ?? '—'
   return (
-    <div className="space-y-1 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+    <div className={`space-y-1.5 ${CARD_CLASS}`}>
       <div className="flex flex-wrap items-center gap-2">
-        <span
-          aria-hidden
-          className="flex h-9 w-9 items-center justify-center rounded-full bg-brand-50 font-semibold text-brand-700"
-        >
-          {posterName.trim().charAt(0).toUpperCase() || '?'}
-        </span>
+        <FeedAvatar name={posterName} />
         <span className="font-semibold">{posterName}</span>
-        {rating && <span className="text-slate-600">★ {rating}</span>}
-        <span className="ml-auto text-sm text-slate-500">Đăng {fmtDateTime(load.created_at)}</span>
+        {rating &&
+          (rating === 'Chưa có đánh giá' ? (
+            <span className="text-slate-500">{rating}</span>
+          ) : (
+            <span className="font-semibold text-amber-600">{rating}</span>
+          ))}
+        <span className="ml-auto text-sm text-slate-400">Đăng {fmtDateTime(load.created_at)}</span>
       </div>
-      <div className="flex flex-wrap items-baseline gap-2">
-        <span className="font-semibold">{load.code}</span>
-        <span className="font-medium">{load.goods_desc}</span>
-        <LoadStatusChip status={load.status} />
-        <span className="text-slate-600">{LOAD_VISIBILITY_LABELS[load.visibility]}</span>
-        {load.open_for_bids && (
-          <span className="rounded-full bg-sky-100 px-2 py-0.5 text-sm font-medium text-sky-800">Đang mở chào giá</span>
-        )}
-        {load.asking_price != null && <span className="text-slate-600">Giá mong muốn {fmtMoney(load.asking_price)}</span>}
-        {directedToMe && <span className="font-medium text-brand-700">Được chỉ định cho bạn</span>}
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[15.5px] font-semibold text-slate-800">
+          {load.pickup_province ?? '—'} → {load.delivery_province ?? '—'}
+        </span>
+        <span className="ml-auto">
+          <LoadStatusChip status={load.status} />
+        </span>
       </div>
       <p className="text-slate-600">
-        {load.pickup_province ?? '—'} → {load.delivery_province ?? '—'}
+        <span className="font-medium text-slate-800">{load.code}</span> · {load.goods_desc}
         {load.weight_kg ? ` · ${load.weight_kg} kg` : ''}
         {load.packages ? ` · ${load.packages} kiện` : ''}
         {load.vehicle_type_required ? ` · Cần xe: ${load.vehicle_type_required}` : ''}
+        <br />
+        {LOAD_VISIBILITY_LABELS[load.visibility]}
         {load.pickup_window_from ? ` · Lấy từ ${fmtDateTime(load.pickup_window_from)}` : ''}
         {load.expires_at ? ` · Đăng đến ${fmtDateTime(load.expires_at)}` : ''}
+        {load.open_for_bids ? ' · Đang mở chào giá' : ''}
+        {directedToMe && <span className="font-medium text-blue-700"> · Được chỉ định cho bạn</span>}
       </p>
       {directedToMe && (
         <p className="text-slate-500">Nếu chủ hàng đã gửi chỉ định, chuyến chờ xác nhận nằm ở mục “Chuyến của tôi”.</p>
       )}
-      {children}
+      {(load.asking_price != null || children) && (
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          {load.asking_price != null && (
+            <span className="font-bold text-green-700">Giá mong muốn: {fmtMoney(load.asking_price)}</span>
+          )}
+          {children && <div className="ml-auto">{children}</div>}
+        </div>
+      )}
     </div>
   )
 }
@@ -1504,9 +1544,18 @@ export function VehiclePostsTab({
         </div>
         {entity === 'SHIPPER' && myOpenLoads.length > 0 && (
           <div className="flex flex-wrap items-center gap-2">
-            <Button kind={loadMatchOn ? 'primary' : 'secondary'} onClick={() => setLoadMatchOn((v) => !v)}>
+            <button
+              type="button"
+              onClick={() => setLoadMatchOn((v) => !v)}
+              aria-pressed={loadMatchOn}
+              className={`inline-flex min-h-11 items-center justify-center rounded-lg px-4 py-2 text-base ${
+                loadMatchOn
+                  ? 'border border-blue-600 bg-blue-50 font-semibold text-blue-700'
+                  : 'border border-slate-300 bg-white text-slate-700'
+              }`}
+            >
               ⚡ Khớp với tải của tôi
-            </Button>
+            </button>
             {loadMatchOn && (
               <span className="text-slate-500">
                 Đang chỉ hiện xe trống khớp hành lang của {myOpenLoads.length} tải đang mở — chiều ngược (xe
@@ -1538,7 +1587,7 @@ export function VehiclePostsTab({
       </section>
 
       {entity === 'CARRIER' && (
-        <Card className="space-y-3">
+        <Card className="space-y-3 border border-slate-200">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-lg font-semibold">Xe trống của tôi</h3>
             <span className="ml-auto">
@@ -1556,7 +1605,7 @@ export function VehiclePostsTab({
                     {p.from_province} → {p.to_province}
                   </span>
                   <span
-                    className={`rounded-full px-2 py-0.5 text-sm font-medium ${TONE_CLASSES[live ? 'blue' : 'gray']}`}
+                    className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${TONE_CLASSES[live ? 'blue' : 'gray']}`}
                   >
                     {p.status === 'CLOSED' ? 'Đã đóng' : live ? `Đang mở · ${formatTimeLeft(p.available_to)}` : 'Đã hết hạn'}
                   </span>
@@ -1630,27 +1679,25 @@ function VehiclePostCard({
   onInvite: () => void
 }) {
   const name = post.carrier_display_name ?? 'Nhà xe'
+  const hasRating = rating !== 'Chưa có đánh giá'
   return (
-    <div className="space-y-1 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+    <div className={`space-y-1.5 ${CARD_CLASS}`}>
       <div className="flex flex-wrap items-center gap-2">
-        <span
-          aria-hidden
-          className="flex h-9 w-9 items-center justify-center rounded-full bg-brand-50 font-semibold text-brand-700"
-        >
-          {name.trim().charAt(0).toUpperCase() || '?'}
-        </span>
+        <FeedAvatar name={name} />
         <span className="font-semibold">{name}</span>
-        <span className="text-slate-600">★ {rating}</span>
-        {mine && (
-          <span className="rounded bg-amber-100 px-2 py-0.5 text-sm font-medium text-amber-800">Của tôi</span>
+        {hasRating ? (
+          <span className="font-semibold text-amber-600">{rating}</span>
+        ) : (
+          <span className="text-slate-500">{rating}</span>
         )}
-        <span className="ml-auto text-sm text-slate-500">{formatPostedAgo(post.created_at)}</span>
+        {mine && <MinePill />}
+        <span className="ml-auto text-sm text-slate-400">{formatPostedAgo(post.created_at)}</span>
       </div>
-      <div className="flex flex-wrap items-baseline gap-2">
-        <span className="font-semibold">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[15.5px] font-semibold text-slate-800">
           {post.from_province} → {post.to_province}
         </span>
-        <span className={`rounded-full px-2 py-0.5 text-sm font-medium ${TONE_CLASSES.blue}`}>
+        <span className={`ml-auto rounded-full px-2.5 py-0.5 text-xs font-bold ${TONE_CLASSES.blue}`}>
           {formatTimeLeft(post.available_to)}
         </span>
       </div>
@@ -1671,7 +1718,9 @@ function VehiclePostCard({
         </p>
       ) : entity === 'SHIPPER' ? (
         <div className="flex flex-wrap gap-2 pt-1">
-          <Button kind="primary" onClick={onInvite}>Mời chở chuyến</Button>
+          <span className="ml-auto">
+            <Button kind="primary" onClick={onInvite}>Mời chở chuyến</Button>
+          </span>
         </div>
       ) : (
         <p className="text-slate-500">

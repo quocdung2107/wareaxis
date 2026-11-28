@@ -179,7 +179,7 @@ function RoleCard({
   onDrop: () => void
 }) {
   return (
-    <Card className="space-y-3">
+    <Card className="space-y-3 border border-slate-200">
       <h3 className="text-lg font-semibold">{title}</h3>
       {registered ? (
         <>
@@ -215,7 +215,7 @@ function ListShell({
   children: ReactNode
 }) {
   return (
-    <Card className="space-y-3">
+    <Card className="space-y-3 border border-slate-200">
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="text-lg font-semibold">{title}</h3>
         <span className="ml-auto">
@@ -748,7 +748,7 @@ function MyReviewsSection({ ctx }: { ctx: FreightCtx }) {
   const nameOf = (id: string) => directory.find((p) => p.account_id === id)?.display_name ?? id.slice(0, 8)
   const codeOf = (bookingId: string) => bookings.find((b) => b.id === bookingId)?.code ?? ''
   return (
-    <Card className="space-y-3">
+    <Card className="space-y-3 border border-slate-200">
       <h3 className="text-lg font-semibold">Đánh giá tôi nhận được</h3>
       <p className="text-slate-600">
         Tóm tắt: <span className="font-medium text-slate-800">{formatRatingSummary(reviews)}</span> — đánh giá của
@@ -758,7 +758,7 @@ function MyReviewsSection({ ctx }: { ctx: FreightCtx }) {
       {(reviews as FreightReview[]).map((r) => (
         <div key={r.id} className="border-b border-slate-100 pb-2">
           <p className="text-slate-600">
-            <span className="text-amber-500">{starsText(r.stars)}</span> · {nameOf(r.reviewer_account_id)}
+            <span className="text-amber-600">{starsText(r.stars)}</span> · {nameOf(r.reviewer_account_id)}
             {codeOf(r.booking_id) ? ` · chuyến ${codeOf(r.booking_id)}` : ''} · {fmtDateTime(r.created_at)}
           </p>
           {r.comment && <p className="text-slate-600">“{r.comment}”</p>}

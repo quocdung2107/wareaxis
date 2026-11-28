@@ -200,21 +200,34 @@ function AccountGate({
   }
   const actionNeeded = badge.data ?? 0
 
+  // Tab chính dạng underline (UI-5 theo mockup): chữ slate-500, tab
+  // đang chọn xanh dương + gạch chân 2px. Dùng cho cả tab chính, tab
+  // con của Sàn và tab con Hồ sơ.
+  const mainTabClass = (active: boolean) =>
+    `-mb-[2px] border-b-2 px-3.5 py-2.5 text-[15px] ${
+      active ? 'border-blue-600 font-semibold text-blue-600' : 'border-transparent text-slate-500 hover:text-slate-700'
+    }`
+  const subTabClass = (active: boolean) =>
+    `-mb-[2px] border-b-2 px-3 py-2 text-[15px] ${
+      active ? 'border-blue-600 font-semibold text-blue-600' : 'border-transparent text-slate-500 hover:text-slate-700'
+    }`
+
   return (
     <div className="space-y-4">
-      {/* Hàng điều hướng chính: 2 mục lớn + công tắc thực thể (UI v2 A1) */}
-      <div className="flex flex-wrap items-center gap-2">
-        <Button kind={view === 'san' ? 'primary' : 'secondary'} onClick={() => setView('san')} aria-pressed={view === 'san'}>
+      {/* Hàng điều hướng chính: 2 mục lớn + công tắc thực thể (UI v2 A1, visual UI-5) */}
+      <div className="flex flex-wrap items-end gap-2 border-b-2 border-slate-200">
+        <button type="button" className={mainTabClass(view === 'san')} onClick={() => setView('san')} aria-pressed={view === 'san'}>
           Sàn
-        </Button>
+        </button>
         <span className="relative inline-flex">
-          <Button
-            kind={view === 'chuyen' ? 'primary' : 'secondary'}
+          <button
+            type="button"
+            className={mainTabClass(view === 'chuyen')}
             onClick={() => setView('chuyen')}
             aria-pressed={view === 'chuyen'}
           >
             Chuyến của tôi
-          </Button>
+          </button>
           {actionNeeded > 0 && (
             <span
               className="absolute -top-1.5 -right-1.5 rounded-full bg-red-600 px-1.5 text-xs font-bold text-white"
@@ -225,9 +238,11 @@ function AccountGate({
           )}
         </span>
         {view === 'profile' && (
-          <span className="font-semibold text-slate-700">Hồ sơ &amp; Kết nối</span>
+          <span className="-mb-[2px] border-b-2 border-blue-600 px-3.5 py-2.5 text-[15px] font-semibold text-blue-600">
+            Hồ sơ &amp; Kết nối
+          </span>
         )}
-        <span className="ml-auto flex items-center gap-2">
+        <span className="ml-auto flex items-center gap-2 pb-1.5">
           {entity && (
             <span className="text-sm text-slate-500">
               Đang thao tác với vai <strong className="text-slate-700">{ENTITY_LABELS[entity]}</strong>
@@ -235,15 +250,15 @@ function AccountGate({
             </span>
           )}
           {bothRoles && entity && (
-            <span className="inline-flex rounded-lg border border-slate-300 bg-white p-0.5" role="group" aria-label="Chuyển thực thể">
+            <span className="inline-flex rounded-[10px] bg-slate-200 p-[3px]" role="group" aria-label="Chuyển thực thể">
               {(['SHIPPER', 'CARRIER'] as FreightEntity[]).map((e) => (
                 <button
                   key={e}
                   type="button"
                   onClick={() => pickEntity(e)}
                   aria-pressed={entity === e}
-                  className={`min-h-9 rounded-md px-3 text-sm font-medium ${
-                    entity === e ? 'bg-brand-600 text-white' : 'text-slate-600 hover:bg-slate-50'
+                  className={`rounded-lg px-3 py-1.5 text-sm ${
+                    entity === e ? 'bg-white font-semibold text-slate-800 shadow-sm' : 'text-slate-600 hover:text-slate-800'
                   }`}
                 >
                   {ENTITY_LABELS[e]}
@@ -256,13 +271,13 @@ function AccountGate({
 
       {view === 'san' && entity && (
         <div className="space-y-4">
-          <div className="flex flex-wrap gap-2" role="tablist" aria-label="Bảng tin của Sàn">
-            <Button kind={sanTab === 'timxe' ? 'primary' : 'secondary'} onClick={() => setSanTab('timxe')} aria-pressed={sanTab === 'timxe'}>
+          <div className="flex flex-wrap gap-1 border-b-2 border-slate-200" role="tablist" aria-label="Bảng tin của Sàn">
+            <button type="button" className={subTabClass(sanTab === 'timxe')} onClick={() => setSanTab('timxe')} aria-pressed={sanTab === 'timxe'}>
               🔍 Tìm xe
-            </Button>
-            <Button kind={sanTab === 'timhang' ? 'primary' : 'secondary'} onClick={() => setSanTab('timhang')} aria-pressed={sanTab === 'timhang'}>
+            </button>
+            <button type="button" className={subTabClass(sanTab === 'timhang')} onClick={() => setSanTab('timhang')} aria-pressed={sanTab === 'timhang'}>
               🚚 Tìm hàng
-            </Button>
+            </button>
           </div>
           {sanTab === 'timxe' && (
             <LoadsTab key={`l-${entity}`} ctx={ctx} entity={entity} onGoBookings={() => setView('chuyen')} />
@@ -284,13 +299,13 @@ function AccountGate({
 
       {view === 'profile' && (
         <div className="space-y-4">
-          <div className="flex flex-wrap gap-2" role="tablist" aria-label="Hồ sơ và kết nối">
-            <Button kind={profileTab === 'hoso' ? 'primary' : 'secondary'} onClick={() => setProfileTab('hoso')} aria-pressed={profileTab === 'hoso'}>
+          <div className="flex flex-wrap gap-1 border-b-2 border-slate-200" role="tablist" aria-label="Hồ sơ và kết nối">
+            <button type="button" className={subTabClass(profileTab === 'hoso')} onClick={() => setProfileTab('hoso')} aria-pressed={profileTab === 'hoso'}>
               Hồ sơ của tôi
-            </Button>
-            <Button kind={profileTab === 'ketnoi' ? 'primary' : 'secondary'} onClick={() => setProfileTab('ketnoi')} aria-pressed={profileTab === 'ketnoi'}>
+            </button>
+            <button type="button" className={subTabClass(profileTab === 'ketnoi')} onClick={() => setProfileTab('ketnoi')} aria-pressed={profileTab === 'ketnoi'}>
               Kết nối &amp; đối tác
-            </Button>
+            </button>
           </div>
           {profileTab === 'hoso' && (
             <AccountTab key={`a-${account.updated_at}`} ctx={ctx} onAccountChanged={profile.reload} />

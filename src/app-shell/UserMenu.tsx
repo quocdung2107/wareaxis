@@ -83,7 +83,9 @@ export default function UserMenu({
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label="Menu tài khoản người dùng"
-        className="flex h-11 w-11 items-center justify-center rounded-full bg-brand-600 text-lg font-bold text-white"
+        className={`flex h-11 w-11 items-center justify-center rounded-full text-lg font-bold text-white ${
+          mode === 'vantai' ? 'bg-blue-600 ring-2 ring-white/30' : 'bg-brand-600'
+        }`}
       >
         {email ? email.trim().charAt(0).toUpperCase() : <Icon name="user" size={22} />}
       </button>

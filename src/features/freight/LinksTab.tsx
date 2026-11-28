@@ -67,7 +67,7 @@ export default function LinksTab({ ctx }: { ctx: FreightCtx }) {
           <div className="w-full space-y-1">
             {rs.map((r) => (
               <p key={r.id} className="text-slate-600">
-                <span className="text-amber-500">{starsText(r.stars)}</span> · {nameOf(r.reviewer_account_id)} ·{' '}
+                <span className="text-amber-600">{starsText(r.stars)}</span> · {nameOf(r.reviewer_account_id)} ·{' '}
                 {fmtDateTime(r.created_at)}
                 {r.comment ? ` — “${r.comment}”` : ''}
               </p>
@@ -118,7 +118,7 @@ export default function LinksTab({ ctx }: { ctx: FreightCtx }) {
       {err && <Notice kind="error">{err}</Notice>}
       {msg && <Notice>{msg}</Notice>}
 
-      <Card className="space-y-3">
+      <Card className="space-y-3 border border-slate-200">
         <h3 className="text-lg font-semibold">Tìm tài khoản để kết nối</h3>
         <p className="text-slate-600">
           Tìm theo tên hiển thị hoặc số điện thoại trong danh bạ tài khoản đã đăng ký. Kết nối cần phía còn lại chấp
@@ -155,7 +155,7 @@ export default function LinksTab({ ctx }: { ctx: FreightCtx }) {
       </Card>
 
       {incoming.length > 0 && (
-        <Card className="space-y-3">
+        <Card className="space-y-3 border border-slate-200">
           <h3 className="text-lg font-semibold">Lời mời chờ xác nhận</h3>
           {incoming.map((l) => (
             <div key={l.id} className="flex flex-wrap items-center gap-2 border-b border-slate-100 pb-2">
@@ -170,7 +170,7 @@ export default function LinksTab({ ctx }: { ctx: FreightCtx }) {
         </Card>
       )}
 
-      <Card className="space-y-3">
+      <Card className="space-y-3 border border-slate-200">
         <h3 className="text-lg font-semibold">Đã kết nối ({accepted.length})</h3>
         {accepted.length === 0 && <p className="text-slate-600">Chưa kết nối với tài khoản nào.</p>}
         {accepted.map((l) => {

@@ -214,6 +214,39 @@ export function bookingStatusTone(status: BookingStatus): BookingStatusTone {
   }
 }
 
+/**
+ * Số mốc ĐÃ hoàn thành trên thanh tiến trình 6 mốc của thẻ chuyến
+ * (UI-5, theo mockup đã duyệt): [Chốt chuyến, Lấy hàng, Đang giao, Đến
+ * nơi giao, POD, Hoàn thành]. DISPUTED đóng băng ở mốc đã giao (4) —
+ * hiển thị tông đỏ ở UI. CANCELLED/DECLINED = 0 và UI vẽ xám toàn bộ
+ * (không có mốc "đang dở"). PENDING_CONFIRM = 0 nhưng mốc Chốt vẫn là
+ * mốc đang dở (chờ xác nhận) — phân biệt với huỷ ở tầng hiển thị.
+ */
+export function bookingProgressStep(status: BookingStatus): number {
+  switch (status) {
+    case 'PENDING_CONFIRM':
+      return 0
+    case 'BOOKED':
+    case 'ARRIVED_PICKUP':
+      return 1
+    case 'PICKED_UP':
+    case 'IN_TRANSIT':
+      return 2
+    case 'ARRIVED_DELIVERY':
+      return 3
+    case 'DELIVERED':
+    case 'DISPUTED':
+      return 4
+    case 'POD_CONFIRMED':
+      return 5
+    case 'COMPLETED':
+      return 6
+    case 'CANCELLED':
+    case 'DECLINED':
+      return 0
+  }
+}
+
 /** Nhóm lọc của tab "Chuyến của tôi" (thiết kế UI v2 mục 3.4 + điều chỉnh đợt UI-2). */
 export type BookingFilterGroup = 'canxuly' | 'dangchay' | 'hoanthanh' | 'dahuy'
 
