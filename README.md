@@ -289,13 +289,22 @@ Avatar).
   đường chốt chuyến mới), nhà xe nhận chuyến `PENDING_CONFIRM` ở nhóm “Cần xử
   lý”. Ghi bài đăng chỉ qua RPC `freight_acct_create_vehicle_post` /
   `freight_acct_close_vehicle_post`. Hướng dẫn: `wms-nang-cap/huong-dan-ui-v2.md`.
+- **UI-4 — Lọc khớp tuyến** (thuần UI + domain, không đổi schema/RPC): feed Tìm xe
+  (vai Nhà xe) có toggle “⚡ Khớp tuyến của tôi” — chỉ hiện tải chạy trên hành lang
+  các tuyến đang bật đã khai (`freight_my_routes`); feed Tìm hàng (vai Chủ hàng) có
+  toggle “⚡ Khớp với tải của tôi” — chỉ hiện xe trống khớp hành lang của tải đang mở
+  (POSTED) của mình. Khớp tuyến là **hành lang hai chiều** (chiều ngược/xe quay đầu
+  cũng khớp) và **không xét loại xe** (text tự do hai phía khai khác nhau) — logic
+  thuần ở `routeMatch.ts`. Cả hai toggle mặc định tắt; thẻ tải của chủ hàng hiện chip
+  “N chào giá chờ chốt” khi có bid đang hiệu lực chờ xử lý.
 - Domain thuần `src/domain/freight/` (máy trạng thái Load/Booking giữ nguyên từ T1,
   ánh xạ sang đơn cũ, validate mềm hồ sơ tự khai, logic tài khoản ở `account.ts`,
   logic chào giá ở `bid.ts`, logic POD ở `pod.ts`, logic cước ở `record.ts`, logic
   đánh giá ở `review.ts`, logic vị trí ở `location.ts`, logic bài xe trống ở
-  `vehiclePost.ts`) + test
+  `vehiclePost.ts`, logic khớp tuyến ở `routeMatch.ts`) + test
   `tests/freight.test.ts`, `tests/freight-account.test.ts`, `tests/freight-bid.test.ts`,
-  `tests/freight-t3.test.ts`, `tests/freight-t4.test.ts`, `tests/freight-vehicle-post.test.ts`.
+  `tests/freight-t3.test.ts`, `tests/freight-t4.test.ts`, `tests/freight-vehicle-post.test.ts`,
+  `tests/freight-route-match.test.ts`.
 - API client `src/shared/supabase/freightAccount.ts` (file `freight.ts` chỉ còn phần
   nền dùng chung + đọc groups/orders_view tối thiểu + tra cứu tracking công khai);
   UI bằng **dialog Thêm/Sửa** (component `FormDialog` dùng chung): tab Đăng ký của

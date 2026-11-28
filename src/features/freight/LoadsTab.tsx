@@ -20,6 +20,7 @@ import {
   listMyAccountLinks,
   listMyAcctLoads,
   listMyDrivers,
+  listMyRoutes,
   listMyVehicles,
   listMyWarehouses,
   listReviewsForAccounts,
@@ -43,7 +44,7 @@ import {
   type VehiclePostFeedRow,
 } from '../../shared/supabase/freightAccount'
 import { listGroupOrders, listMyGroups, type GroupOrderLite } from '../../shared/supabase/freight'
-import { LOAD_VISIBILITY_LABELS, validateLoadInput, type LoadVisibility } from '../../domain/freight/load'
+import { LOAD_VISIBILITY_LABELS, isLoadOpen, validateLoadInput, type LoadVisibility } from '../../domain/freight/load'
 import {
   BID_CLOSED_REASON_LABELS,
   BID_STATUS_LABELS,
@@ -62,6 +63,7 @@ import {
   sortVehicleFeed,
   validateVehiclePostInput,
 } from '../../domain/freight/vehiclePost'
+import { loadMatchesRoutes, postMatchesLoads } from '../../domain/freight/routeMatch'
 import {
   LoadStatusChip,
   SelfDeclaredNote,
@@ -93,6 +95,9 @@ export default function LoadsTab({
   const [createOpen, setCreateOpen] = useState(false)
   const [fromFilter, setFromFilter] = useState('')
   const [toFilter, setToFilter] = useState('')
+  // UI-4: lọc nhanh "⚡ Khớp tuyến của tôi" (phía Nhà xe) — mặc định TẮT,
+  // tắt thì feed giữ nguyên như trước.
+  const [routeMatchOn, setRouteMatchOn] = useState(false)
   // Quét hết hạn cơ hội phía server (đóng bid/tải quá hạn) — lỗi bỏ qua,
   // dữ liệu vẫn đúng nhờ đóng lười trong từng RPC.
   useEffect(() => {
@@ -102,7 +107,7 @@ export default function LoadsTab({
     () =>
       wrap(
         (async () => {
-          const [myLoads, discover, carriers, links, warehouses, visibleBids, myVehicles, myDrivers] =
+          const [myLoads, discover, carriers, links, warehouses, visibleBids, myVehicles, myDrivers, myRoutes] =
             await Promise.all([
               listMyAcctLoads(ctx.me),
               listDiscoverLoads(),
@@ -112,20 +117,21 @@ export default function LoadsTab({
               listVisibleBids(),
               listMyVehicles(ctx.me),
               listMyDrivers(ctx.me),
+              listMyRoutes(ctx.me),
             ])
           // Sao đánh giá của chủ tải để hiện trên thẻ feed (tham khảo,
           // tính trực tiếp từ freight_reviews như tab Kết nối) — lỗi đọc
           // thì bỏ qua, feed vẫn dùng được.
           const posterIds = [...new Set(discover.map((l) => l.poster_account_id).filter((x): x is string => !!x))]
           const reviews = await listReviewsForAccounts(posterIds).catch(() => [] as FreightReview[])
-          return { myLoads, discover, carriers, links, warehouses, visibleBids, myVehicles, myDrivers, reviews }
+          return { myLoads, discover, carriers, links, warehouses, visibleBids, myVehicles, myDrivers, myRoutes, reviews }
         })(),
       ),
     [ctx.me],
   )
   if (data.error) return <Notice kind="error">{data.error}</Notice>
   if (!data.data) return <p className="text-slate-600">Đang tải…</p>
-  const { myLoads, discover, carriers, links, warehouses, visibleBids, myVehicles, myDrivers, reviews } = data.data
+  const { myLoads, discover, carriers, links, warehouses, visibleBids, myVehicles, myDrivers, myRoutes, reviews } = data.data
   const linked = linkedAccountIds(links, ctx.me)
   const others = discover.filter((l) => l.poster_account_id !== ctx.me)
   const filtered = others.filter(
@@ -133,6 +139,14 @@ export default function LoadsTab({
       (!fromFilter || (l.pickup_province ?? '').toLowerCase().includes(fromFilter.toLowerCase())) &&
       (!toFilter || (l.delivery_province ?? '').toLowerCase().includes(toFilter.toLowerCase())),
   )
+  // UI-4: chỉ các tuyến ĐANG BẬT (active) mới dùng để khớp — tuyến đã
+  // tắt trong Hồ sơ coi như không khai. Toggle chỉ áp khi đang ở vai
+  // Nhà xe và đang bật; còn lại feed giữ nguyên danh sách đã lọc tỉnh.
+  const activeRoutes = myRoutes.filter((r) => r.active)
+  const matchFiltered =
+    entity === 'CARRIER' && routeMatchOn
+      ? filtered.filter((l) => loadMatchesRoutes(l, activeRoutes))
+      : filtered
   // Bid trên tải CỦA TÔI (phía chủ tải) + bid CỦA TÔI (phía nhà xe).
   const myLoadIds = new Set(myLoads.map((l) => l.id))
   const bidsOnMyLoads = visibleBids.filter((b) => myLoadIds.has(b.load_id))
@@ -146,8 +160,8 @@ export default function LoadsTab({
   for (const b of myBids) {
     if (b.status === 'PENDING') myLiveBidByLoad.set(b.load_id, b)
   }
-  const openBidLoads = filtered.filter((l) => l.open_for_bids)
-  const plainLoads = filtered.filter((l) => !l.open_for_bids)
+  const openBidLoads = matchFiltered.filter((l) => l.open_for_bids)
+  const plainLoads = matchFiltered.filter((l) => !l.open_for_bids)
   const loadSummary = (id: string) =>
     discover.find((l) => l.id === id) ?? myLoads.find((l) => l.id === id) ?? null
   const ratingOf = (accountId: string | null) =>
@@ -180,7 +194,33 @@ export default function LoadsTab({
             <input className={inputClass} value={toFilter} onChange={(e) => setToFilter(e.target.value)} />
           </Field>
         </div>
-        {filtered.length === 0 && <p className="text-slate-600">Chưa có tải nào đang mở mà tài khoản bạn thấy được.</p>}
+        {entity === 'CARRIER' && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              kind={routeMatchOn ? 'primary' : 'secondary'}
+              disabled={activeRoutes.length === 0}
+              onClick={() => setRouteMatchOn((v) => !v)}
+            >
+              ⚡ Khớp tuyến của tôi
+            </Button>
+            {activeRoutes.length === 0 ? (
+              <span className="text-slate-500">
+                Khai tuyến đường trong Hồ sơ để lọc nhanh các tải khớp tuyến.
+              </span>
+            ) : routeMatchOn ? (
+              <span className="text-slate-500">
+                Đang chỉ hiện tải khớp {activeRoutes.length} tuyến đã khai — hành lang hai chiều, chiều ngược
+                (xe quay đầu) cũng tính là khớp.
+              </span>
+            ) : null}
+          </div>
+        )}
+        {matchFiltered.length === 0 &&
+          (entity === 'CARRIER' && routeMatchOn ? (
+            <p className="text-slate-600">Chưa có tải nào đang mở khớp tuyến bạn đã khai.</p>
+          ) : (
+            <p className="text-slate-600">Chưa có tải nào đang mở mà tài khoản bạn thấy được.</p>
+          ))}
         {openBidLoads.length > 0 && (
           <>
             <h4 className="font-semibold text-slate-700">Đang mở chào giá</h4>
@@ -909,7 +949,7 @@ function MyLoadCard({
         )}
         {pendingBids > 0 && (
           <span className="rounded bg-amber-100 px-2 py-0.5 text-sm font-medium text-amber-800">
-            Đang có {pendingBids} chào giá
+            {pendingBids} chào giá chờ chốt
           </span>
         )}
         {load.asking_price != null && <span className="text-slate-600">Giá mong muốn {fmtMoney(load.asking_price)}</span>}
@@ -1372,35 +1412,46 @@ export function VehiclePostsTab({
   const [invited, setInvited] = useState<AcctBooking | null>(null)
   const [fromFilter, setFromFilter] = useState('')
   const [toFilter, setToFilter] = useState('')
+  // UI-4: lọc nhanh "⚡ Khớp với tải của tôi" (phía Chủ hàng) — mặc
+  // định TẮT, tắt thì feed giữ nguyên như trước.
+  const [loadMatchOn, setLoadMatchOn] = useState(false)
   const [err, setErr] = useState('')
   const data = useLoad(
     () =>
       wrap(
         (async () => {
-          const [feed, myPosts, myVehicles, warehouses, carriers, links] = await Promise.all([
+          const [feed, myPosts, myVehicles, warehouses, carriers, links, myLoads] = await Promise.all([
             listVehicleFeed(),
             listMyVehiclePosts(ctx.me),
             listMyVehicles(ctx.me),
             listMyWarehouses(ctx.me),
             listAccountDirectory({ onlyCarriers: true }),
             listMyAccountLinks(ctx.me),
+            listMyAcctLoads(ctx.me),
           ])
           const carrierIds = [...new Set(feed.map((p) => p.carrier_account_id))]
           const reviews = await listReviewsForAccounts(carrierIds).catch(() => [] as FreightReview[])
-          return { feed, myPosts, myVehicles, warehouses, carriers, links, reviews }
+          return { feed, myPosts, myVehicles, warehouses, carriers, links, myLoads, reviews }
         })(),
       ),
     [ctx.me],
   )
   if (data.error) return <Notice kind="error">{data.error}</Notice>
   if (!data.data) return <p className="text-slate-600">Đang tải…</p>
-  const { feed, myPosts, myVehicles, warehouses, carriers, links, reviews } = data.data
+  const { feed, myPosts, myVehicles, warehouses, carriers, links, myLoads, reviews } = data.data
   const linked = linkedAccountIds(links, ctx.me)
   const filtered = sortVehicleFeed(feed).filter(
     (p) =>
       (!fromFilter || p.from_province.toLowerCase().includes(fromFilter.toLowerCase())) &&
       (!toFilter || p.to_province.toLowerCase().includes(toFilter.toLowerCase())),
   )
+  // UI-4: tải ĐANG MỞ (POSTED — đang nhận chào giá/chỉ định) của tôi để
+  // khớp hành lang với bài xe trống. Toggle chỉ áp ở vai Chủ hàng khi
+  // đang bật; chưa có tải đang mở thì không hiện toggle (kém rối hơn
+  // một nút mờ không bấm được).
+  const myOpenLoads = myLoads.filter((l) => isLoadOpen(l.status))
+  const matchFiltered =
+    entity === 'SHIPPER' && loadMatchOn ? filtered.filter((p) => postMatchesLoads(p, myOpenLoads)) : filtered
   const ratingOf = (accountId: string) =>
     formatRatingSummary(reviews.filter((r) => r.reviewee_account_id === accountId))
 
@@ -1451,10 +1502,26 @@ export function VehiclePostsTab({
             <input className={inputClass} value={toFilter} onChange={(e) => setToFilter(e.target.value)} />
           </Field>
         </div>
-        {filtered.length === 0 && (
-          <p className="text-slate-600">Chưa có xe trống nào đang đăng mà tài khoản bạn thấy được.</p>
+        {entity === 'SHIPPER' && myOpenLoads.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            <Button kind={loadMatchOn ? 'primary' : 'secondary'} onClick={() => setLoadMatchOn((v) => !v)}>
+              ⚡ Khớp với tải của tôi
+            </Button>
+            {loadMatchOn && (
+              <span className="text-slate-500">
+                Đang chỉ hiện xe trống khớp hành lang của {myOpenLoads.length} tải đang mở — chiều ngược (xe
+                quay đầu) cũng tính là khớp.
+              </span>
+            )}
+          </div>
         )}
-        {filtered.map((p) => (
+        {matchFiltered.length === 0 &&
+          (entity === 'SHIPPER' && loadMatchOn ? (
+            <p className="text-slate-600">Chưa có xe trống nào khớp hành lang với tải đang mở của bạn.</p>
+          ) : (
+            <p className="text-slate-600">Chưa có xe trống nào đang đăng mà tài khoản bạn thấy được.</p>
+          ))}
+        {matchFiltered.map((p) => (
           <VehiclePostCard
             key={p.id}
             post={p}
