@@ -933,3 +933,93 @@ export async function latestBookingLocation(bookingId: string): Promise<DriverLo
   const rows = await listBookingLocations(bookingId, 1)
   return rows[0] ?? null
 }
+
+// ----- UI-3: bài đăng xe trống (freight_vehicle_posts) -----
+
+export interface VehiclePost {
+  id: string
+  carrier_account_id: string
+  my_vehicle_id: string | null
+  from_province: string
+  to_province: string
+  available_from: string
+  available_to: string
+  note: string | null
+  status: 'OPEN' | 'CLOSED'
+  created_at: string
+  updated_at: string
+}
+
+/**
+ * Dòng feed rút gọn từ view freight_vehicle_posts_feed (chỉ bài OPEN
+ * còn hạn). CỐ Ý không có SĐT liên hệ của nhà xe — như discover, feed
+ * chỉ là bản rút gọn trước khi chốt; liên lạc qua "Mời chở".
+ */
+export interface VehiclePostFeedRow {
+  id: string
+  carrier_account_id: string
+  carrier_display_name: string | null
+  my_vehicle_id: string | null
+  vehicle_plate: string | null
+  vehicle_type: string | null
+  vehicle_payload_kg: number | null
+  from_province: string
+  to_province: string
+  available_from: string
+  available_to: string
+  note: string | null
+  status: 'OPEN'
+  created_at: string
+  updated_at: string
+}
+
+export interface CreateVehiclePostInput {
+  /** Xe cụ thể của tôi; bỏ trống = đăng trống theo tuyến/giờ, chốt xe sau. */
+  vehicleId?: string | null
+  fromProvince: string
+  toProvince: string
+  availableFrom: string
+  availableTo: string
+  note?: string | null
+}
+
+/** Nhà xe đăng bài xe trống (guard vai trò/giới hạn nằm trong RPC). */
+export async function createVehiclePost(i: CreateVehiclePostInput): Promise<VehiclePost> {
+  return rpc<VehiclePost>('freight_acct_create_vehicle_post', {
+    p_vehicle_id: i.vehicleId ?? null,
+    p_from: i.fromProvince,
+    p_to: i.toProvince,
+    p_from_ts: i.availableFrom,
+    p_to_ts: i.availableTo,
+    p_note: i.note ?? null,
+  })
+}
+
+/** Chủ sở hữu đóng bài xe trống của mình. */
+export async function closeVehiclePost(postId: string): Promise<VehiclePost> {
+  return rpc<VehiclePost>('freight_acct_close_vehicle_post', { p_post_id: postId })
+}
+
+/**
+ * Feed xe trống của MỌI nhà xe (view rút gọn — kể cả bài của chính
+ * người gọi, client tự gắn nhãn "Của tôi"), xe trống sớm nhất trước.
+ * Lọc tỉnh theo tham số nếu có (khớp một phần, không phân biệt hoa
+ * thường — cùng kiểu lọc với feed tải).
+ */
+export async function listVehicleFeed(opts: { fromProvince?: string; toProvince?: string } = {}): Promise<VehiclePostFeedRow[]> {
+  const from = opts.fromProvince?.trim()
+  const to = opts.toProvince?.trim()
+  return query<VehiclePostFeedRow[]>(() => {
+    let q = sb().from('freight_vehicle_posts_feed').select('*').order('available_from', { ascending: true }).limit(200)
+    if (from) q = q.ilike('from_province', `%${from}%`)
+    if (to) q = q.ilike('to_province', `%${to}%`)
+    return q
+  })
+}
+
+/** Bài xe trống của chính tôi — mọi trạng thái, cả đã đóng/đã hết hạn (RLS cho chủ sở hữu đọc hết). */
+export async function listMyVehiclePosts(me: string): Promise<VehiclePost[]> {
+  return query<VehiclePost[]>(() =>
+    sb().from('freight_vehicle_posts').select('*').eq('carrier_account_id', me).order('created_at', { ascending: false }).limit(200),
+  )
+}

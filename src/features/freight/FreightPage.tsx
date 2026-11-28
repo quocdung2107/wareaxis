@@ -19,7 +19,7 @@ import { accountActorSide } from '../../domain/freight/account'
 import { bookingFilterGroup } from '../../domain/freight/booking'
 import { latestPod, type PodStatus } from '../../domain/freight/pod'
 import AccountTab from './AccountTab'
-import LoadsTab from './LoadsTab'
+import LoadsTab, { VehiclePostsTab } from './LoadsTab'
 import BookingsTab from './BookingsTab'
 import LinksTab from './LinksTab'
 
@@ -268,17 +268,7 @@ function AccountGate({
             <LoadsTab key={`l-${entity}`} ctx={ctx} entity={entity} onGoBookings={() => setView('chuyen')} />
           )}
           {sanTab === 'timhang' && (
-            <Card className="space-y-2 py-6 text-center">
-              <p className="text-4xl" aria-hidden>
-                🚚
-              </p>
-              <h3 className="text-lg font-semibold">Bảng tin xe trống</h3>
-              <p className="text-slate-600">Bảng tin xe trống — nhà xe đăng xe đang chờ hàng tại đây.</p>
-              <p className="text-slate-500">
-                Sắp ra mắt ở đợt tiếp theo: nhà xe sẽ đăng được xe trống theo tuyến và khung giờ, chủ hàng bấm “Mời
-                chở” để chỉ định thẳng nhà xe đó.
-              </p>
-            </Card>
+            <VehiclePostsTab key={`v-${entity}`} ctx={ctx} entity={entity} onGoBookings={() => setView('chuyen')} />
           )}
         </div>
       )}

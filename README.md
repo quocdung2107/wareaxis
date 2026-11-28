@@ -216,7 +216,8 @@ nhiều kho và bật cả hai vai (chủ kho + vận tải) trên cùng một h
 (góc trên): Avatar → "Chuyển sang tài khoản Vận tải/Kho". Ở tài khoản Vận tải, toàn bộ
 khung Kho ẩn đi và **Sàn vận tải** chiếm toàn bộ màn hình với 2 mục chính: **Sàn**
 (2 bảng tin con: 🔍 Tìm xe — feed tải làm trung tâm, thẻ bài đăng kiểu mạng xã hội có
-sao đánh giá của chủ tải; 🚚 Tìm hàng — bảng tin xe trống, ra mắt ở đợt UI-3) và
+sao đánh giá của chủ tải; 🚚 Tìm hàng — bảng tin xe trống: nhà xe đăng xe đang chờ
+hàng, chủ hàng bấm “Mời chở” để chỉ định thẳng nhà xe đó) và
 **Chuyến của tôi** (badge đỏ = số chuyến "Cần xử lý"). Trong Sàn có **công tắc thực
 thể** Chủ hàng / Nhà xe: mọi dữ liệu "của tôi" chỉ theo phía đang chọn. **Hồ sơ & Kết
 nối** (gộp đăng ký của tôi + kết nối đối tác) mở từ menu Avatar khi đang ở Vận tải.
@@ -231,15 +232,16 @@ Avatar).
 Đã có trong code:
 
 - Migration gộp bản sạch `supabase/migrations/20261128020000_freight_account_model_fresh.sql`:
-  toàn bộ schema freight ở trạng thái cuối của mô hình tài khoản — 16 bảng `freight_*`
+  toàn bộ schema freight ở trạng thái cuối của mô hình tài khoản — 17 bảng `freight_*`
   (`freight_account_profiles`, `freight_my_warehouses/vehicles/drivers/routes`,
   `freight_account_links`, `freight_loads`, `freight_bookings`,
   `freight_booking_events`, `freight_load_groups`, từ R2: `freight_bids`,
   `freight_bid_history`, từ T3: `pod_records`, `freight_records`, từ T4:
-  `freight_reviews`, `freight_driver_locations`), view
-  `freight_loads_discover` (có cột `open_for_bids`), RLS theo tài khoản và chỉ bộ RPC
+  `freight_reviews`, `freight_driver_locations`, từ UI-3: `freight_vehicle_posts`), view
+  `freight_loads_discover` (có cột `open_for_bids`) + view `freight_vehicle_posts_feed`
+  (feed xe trống rút gọn, không SĐT), RLS theo tài khoản và chỉ bộ RPC
   `freight_acct_*` (12 RPC của R1 + 6 RPC chào giá của R2 + 13 RPC của T3 + 2 RPC
-  của T4, cộng RPC công khai `freight_public_tracking`). Chỉ tạo đối tượng `freight_*` (ngoại lệ duy
+  của T4 + 2 RPC xe trống của UI-3, cộng RPC công khai `freight_public_tracking`). Chỉ tạo đối tượng `freight_*` (ngoại lệ duy
   nhất: bucket storage `pod-documents` cho ảnh POD); trạng thái chuyến ánh xạ một
   chiều sang 6 trạng thái đơn cũ qua lớp đồng bộ bọc lỗi (`freight_sync_order`).
 - **R2 — T2 chào giá** (đã có trong file fresh): nhà xe đặt giá vào tải đang mở
@@ -276,12 +278,24 @@ Avatar).
   "Xác nhận POD", `advance_booking` từ chối bằng mã `pod_confirm_via_panel`, và nút
   Hoàn thành trong thẻ chuyến bị khoá kèm lý do khi POD chưa xác nhận / cước đang
   tranh chấp. Hướng dẫn: `wms-nang-cap/huong-dan-t4-danh-gia-gps.md`.
+- **UI-3 — Bài đăng xe trống** (đã có trong file fresh, Phần 11): nhà xe đăng
+  “xe trống tuyến X, trống từ giờ A đến giờ B” lên bảng tin **Tìm hàng**
+  (`freight_vehicle_posts`, gắn xe cụ thể tuỳ chọn, tối đa 10 bài đang mở, hết hạn
+  lười theo `available_to` — không trạng thái EXPIRED); feed qua view rút gọn
+  `freight_vehicle_posts_feed` (tên nhà xe + tuyến + xe + cửa sổ trống, **không
+  SĐT**, sao tính từ `freight_reviews` khi hiển thị). Chủ hàng bấm **“Mời chở
+  chuyến”** = tạo tải DIRECT chỉ định đúng nhà xe đó rồi chỉ định ngay
+  (`freight_acct_create_load` + `freight_acct_assign_booking` sẵn có — không thêm
+  đường chốt chuyến mới), nhà xe nhận chuyến `PENDING_CONFIRM` ở nhóm “Cần xử
+  lý”. Ghi bài đăng chỉ qua RPC `freight_acct_create_vehicle_post` /
+  `freight_acct_close_vehicle_post`. Hướng dẫn: `wms-nang-cap/huong-dan-ui-v2.md`.
 - Domain thuần `src/domain/freight/` (máy trạng thái Load/Booking giữ nguyên từ T1,
   ánh xạ sang đơn cũ, validate mềm hồ sơ tự khai, logic tài khoản ở `account.ts`,
   logic chào giá ở `bid.ts`, logic POD ở `pod.ts`, logic cước ở `record.ts`, logic
-  đánh giá ở `review.ts`, logic vị trí ở `location.ts`) + test
+  đánh giá ở `review.ts`, logic vị trí ở `location.ts`, logic bài xe trống ở
+  `vehiclePost.ts`) + test
   `tests/freight.test.ts`, `tests/freight-account.test.ts`, `tests/freight-bid.test.ts`,
-  `tests/freight-t3.test.ts`, `tests/freight-t4.test.ts`.
+  `tests/freight-t3.test.ts`, `tests/freight-t4.test.ts`, `tests/freight-vehicle-post.test.ts`.
 - API client `src/shared/supabase/freightAccount.ts` (file `freight.ts` chỉ còn phần
   nền dùng chung + đọc groups/orders_view tối thiểu + tra cứu tracking công khai);
   UI bằng **dialog Thêm/Sửa** (component `FormDialog` dùng chung): tab Đăng ký của

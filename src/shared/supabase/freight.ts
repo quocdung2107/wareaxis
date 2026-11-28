@@ -82,6 +82,15 @@ const FREIGHT_ERRORS: Record<string, string> = {
   not_carrier_side: 'Chỉ phía nhà xe / tài xế của chuyến mới chia sẻ vị trí được.',
   invalid_coords: 'Toạ độ vị trí không hợp lệ.',
   trip_not_running: 'Chuyến chưa đang chạy (chỉ chia sẻ vị trí được sau khi đã lấy hàng và trước khi giao xong).',
+  // UI-3 — bài đăng xe trống (freight_vehicle_posts):
+  not_carrier: 'Tài khoản này chưa đăng ký vai trò vận tải (nhà xe).',
+  vehicle_not_owned: 'Xe được chọn không thuộc đội xe của bạn.',
+  invalid_window: 'Cửa sổ giờ không hợp lệ (giờ kết thúc phải sau giờ bắt đầu và chưa qua).',
+  invalid_route: 'Cần ghi tỉnh đi và tỉnh đến.',
+  too_many_open_posts: 'Bạn đang có tối đa 10 bài xe trống đang mở — hãy đóng bớt bài cũ trước khi đăng thêm.',
+  not_owner: 'Bài đăng này không phải của bạn.',
+  post_not_open: 'Bài đăng không còn ở trạng thái đang mở.',
+  post_not_found: 'Không tìm thấy bài đăng xe trống này.',
 }
 
 /** Map lỗi RPC (mã cấu trúc trong message) sang tiếng Việt; không rõ thì báo chung. */

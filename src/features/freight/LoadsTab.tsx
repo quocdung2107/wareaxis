@@ -6,7 +6,9 @@ import {
   acceptBid,
   assignBookingAcct,
   cancelLoadAcct,
+  closeVehiclePost,
   createLoadAcct,
+  createVehiclePost,
   expireStale,
   freightAcctErrText,
   listAccountDirectory,
@@ -21,6 +23,8 @@ import {
   listMyVehicles,
   listMyWarehouses,
   listReviewsForAccounts,
+  listVehicleFeed,
+  listMyVehiclePosts,
   listVehiclesByIds,
   listVisibleBids,
   placeBid,
@@ -35,6 +39,8 @@ import {
   type DiscoverLoad,
   type FreightBid,
   type FreightReview,
+  type VehiclePost,
+  type VehiclePostFeedRow,
 } from '../../shared/supabase/freightAccount'
 import { listGroupOrders, listMyGroups, type GroupOrderLite } from '../../shared/supabase/freight'
 import { LOAD_VISIBILITY_LABELS, validateLoadInput, type LoadVisibility } from '../../domain/freight/load'
@@ -50,8 +56,16 @@ import {
 import { linkedAccountIds } from '../../domain/freight/account'
 import { formatRatingSummary } from '../../domain/freight/review'
 import {
+  formatPostedAgo,
+  formatTimeLeft,
+  isPostOpen,
+  sortVehicleFeed,
+  validateVehiclePostInput,
+} from '../../domain/freight/vehiclePost'
+import {
   LoadStatusChip,
   SelfDeclaredNote,
+  TONE_CLASSES,
   fmtDateTime,
   fmtMoney,
   isoToLocal,
@@ -556,43 +570,65 @@ export function CarrierPicker({
 
 // ----- Dialog đăng tải -----
 
+/**
+ * Ngữ cảnh "Mời chở" (UI-3): mở form tạo tải từ một BÀI XE TRỐNG —
+ * khoá mức hiển thị DIRECT + nhà xe chỉ định là chủ bài đăng, điền sẵn
+ * tỉnh đi/tỉnh đến + loại xe cần từ bài. Gửi form = tạo tải DIRECT
+ * (createLoadAcct) rồi chỉ định ngay (assignBookingAcct) — đúng cơ
+ * chế chỉ định trực tiếp sẵn có, nhà xe nhận chuyến PENDING_CONFIRM.
+ */
+export interface InviteContext {
+  carrierAccountId: string
+  carrierName: string
+  fromProvince: string
+  toProvince: string
+  vehicleType: string | null
+}
+
 function CreateLoadDialog({
   warehouses,
   carriers,
   linkedIds,
   onClose,
   onCreated,
+  invite,
+  onInvited,
 }: {
   warehouses: Awaited<ReturnType<typeof listMyWarehouses>>
   carriers: AccountProfile[]
   linkedIds: string[]
   onClose: () => void
   onCreated: () => void
+  invite?: InviteContext | null
+  onInvited?: (booking: AcctBooking) => void
 }) {
   const [goods, setGoods] = useState('')
   const [weight, setWeight] = useState('')
   const [packages, setPackages] = useState('')
   const [volume, setVolume] = useState('')
-  const [vehicleType, setVehicleType] = useState('')
+  const [vehicleType, setVehicleType] = useState(invite?.vehicleType ?? '')
   const [warehouseId, setWarehouseId] = useState('')
   const [pickupAddress, setPickupAddress] = useState('')
-  const [pickupProvince, setPickupProvince] = useState('')
+  const [pickupProvince, setPickupProvince] = useState(invite?.fromProvince ?? '')
   const [deliveryAddress, setDeliveryAddress] = useState('')
-  const [deliveryProvince, setDeliveryProvince] = useState('')
+  const [deliveryProvince, setDeliveryProvince] = useState(invite?.toProvince ?? '')
   const [deliveryName, setDeliveryName] = useState('')
   const [deliveryPhone, setDeliveryPhone] = useState('')
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
   const [deliveryTo, setDeliveryTo] = useState('')
   const [expires, setExpires] = useState('')
-  const [visibility, setVisibility] = useState<LoadVisibility>('NETWORK')
-  const [openBids, setOpenBids] = useState<boolean>(defaultOpenForBids('NETWORK'))
-  const [directed, setDirected] = useState('')
+  const [visibility, setVisibility] = useState<LoadVisibility>(invite ? 'DIRECT' : 'NETWORK')
+  const [openBids, setOpenBids] = useState<boolean>(invite ? false : defaultOpenForBids('NETWORK'))
+  const [directed, setDirected] = useState(invite?.carrierAccountId ?? '')
   const [asking, setAsking] = useState('')
   const [sourceGroupId, setSourceGroupId] = useState('')
   const [orderId, setOrderId] = useState('')
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
+  // Chế độ mời chở: tải đã tạo ở lần gửi trước (nếu chỉ định lỗi thì
+  // gửi lại chỉ chỉ định tiếp, không tạo tải trùng).
+  const [createdLoad, setCreatedLoad] = useState<AcctLoad | null>(null)
 
   const groups = useLoad(() => wrap(listMyGroups()), [])
   const orders = useLoad(
@@ -635,31 +671,41 @@ function CreateLoadDialog({
     setBusy(true)
     setErr('')
     try {
-      await createLoadAcct({
-        sourceGroupId: sourceGroupId || null,
-        orderId: orderId || null,
-        shipmentCode: order?.shipment_code ?? null,
-        goodsDesc: goods.trim(),
-        weightKg: numOrNull(weight),
-        packages: numOrNull(packages),
-        volumeM3: numOrNull(volume),
-        vehicleTypeRequired: strOrNull(vehicleType),
-        pickupPointId: warehouseId || null,
-        pickupAddress: effPickupAddress,
-        pickupProvince: strOrNull(pickupProvince) ?? wh?.province ?? null,
-        deliveryAddress: strOrNull(deliveryAddress),
-        deliveryProvince: strOrNull(deliveryProvince),
-        deliveryContactName: strOrNull(deliveryName),
-        deliveryContactPhone: strOrNull(deliveryPhone),
-        pickupWindowFrom: localToIso(from),
-        pickupWindowTo: localToIso(to),
-        deliveryWindowTo: localToIso(deliveryTo),
-        visibility,
-        directedAccountId: visibility === 'DIRECT' ? directed : null,
-        askingPrice: numOrNull(asking),
-        expiresAt: localToIso(expires),
-        openForBids: openBids,
-      })
+      const created =
+        createdLoad ??
+        (await createLoadAcct({
+          sourceGroupId: sourceGroupId || null,
+          orderId: orderId || null,
+          shipmentCode: order?.shipment_code ?? null,
+          goodsDesc: goods.trim(),
+          weightKg: numOrNull(weight),
+          packages: numOrNull(packages),
+          volumeM3: numOrNull(volume),
+          vehicleTypeRequired: strOrNull(vehicleType),
+          pickupPointId: warehouseId || null,
+          pickupAddress: effPickupAddress,
+          pickupProvince: strOrNull(pickupProvince) ?? wh?.province ?? null,
+          deliveryAddress: strOrNull(deliveryAddress),
+          deliveryProvince: strOrNull(deliveryProvince),
+          deliveryContactName: strOrNull(deliveryName),
+          deliveryContactPhone: strOrNull(deliveryPhone),
+          pickupWindowFrom: localToIso(from),
+          pickupWindowTo: localToIso(to),
+          deliveryWindowTo: localToIso(deliveryTo),
+          visibility,
+          directedAccountId: visibility === 'DIRECT' ? directed : null,
+          askingPrice: numOrNull(asking),
+          expiresAt: localToIso(expires),
+          openForBids: openBids,
+        }))
+      if (invite) {
+        // Mời chở: chỉ định ngay cho nhà xe của bài đăng — chuyến sinh
+        // ra ở PENDING_CONFIRM, nhà xe thấy trong nhóm "Cần xử lý".
+        if (!createdLoad) setCreatedLoad(created)
+        const booking = await assignBookingAcct(created.id, invite.carrierAccountId, numOrNull(asking))
+        onInvited?.(booking)
+        return
+      }
       onCreated()
     } catch (e) {
       setErr(freightAcctErrText(e))
@@ -668,7 +714,23 @@ function CreateLoadDialog({
   }
 
   return (
-    <FormDialog title="Đăng tải tìm xe" onClose={onClose} onSubmit={submit} submitText="Đăng tải" busy={busy} error={err} wide>
+    <FormDialog
+      title={invite ? `Mời chở — ${invite.carrierName}` : 'Đăng tải tìm xe'}
+      onClose={onClose}
+      onSubmit={submit}
+      submitText={invite ? 'Gửi mời chở' : 'Đăng tải'}
+      busy={busy}
+      error={err}
+      wide
+    >
+      {invite && (
+        <p className="text-slate-600">
+          Bạn đang mời nhà xe <strong className="text-slate-800">{invite.carrierName}</strong> chở chuyến này từ bài
+          xe trống của họ. Gửi đi là một chuyến <strong>chờ nhà xe xác nhận</strong> được tạo ngay (chỉ định trực
+          tiếp) — nhà xe sẽ thấy chuyến trong mục Chuyến của tôi, nhóm “Cần xử lý”. Điền thông tin hàng và điểm
+          lấy/giao bên dưới; tuyến và loại xe đã điền sẵn từ bài đăng.
+        </p>
+      )}
       <div className="grid gap-3 sm:grid-cols-2">
         <Field label="Mô tả hàng *">
           <input className={inputClass} value={goods} onChange={(e) => setGoods(e.target.value)} placeholder="VD: Hàng tiêu dùng đóng thùng" />
@@ -685,7 +747,7 @@ function CreateLoadDialog({
         <Field label="Thể tích (m³)">
           <input className={inputClass} value={volume} onChange={(e) => setVolume(e.target.value)} inputMode="decimal" />
         </Field>
-        <Field label="Giá mong muốn (đ)">
+        <Field label={invite ? 'Giá đề xuất cho nhà xe (đ)' : 'Giá mong muốn (đ)'}>
           <input className={inputClass} value={asking} onChange={(e) => setAsking(e.target.value)} inputMode="numeric" />
         </Field>
         <Field label="Điểm lấy hàng — Kho của tôi">
@@ -726,44 +788,49 @@ function CreateLoadDialog({
         <Field label="Đăng đến (hạn đăng, không bắt buộc)">
           <input type="datetime-local" className={inputClass} value={expires} onChange={(e) => setExpires(e.target.value)} />
         </Field>
-        <Field label="Mức hiển thị">
-          <select
-            className={inputClass}
-            value={visibility}
-            onChange={(e) => {
-              const v = e.target.value as LoadVisibility
-              setVisibility(v)
-              setOpenBids(defaultOpenForBids(v))
-            }}
-          >
-            {(Object.keys(LOAD_VISIBILITY_LABELS) as LoadVisibility[]).map((v) => (
-              <option key={v} value={v}>{LOAD_VISIBILITY_LABELS[v]}</option>
-            ))}
-          </select>
-        </Field>
+        {!invite && (
+          <Field label="Mức hiển thị">
+            <select
+              className={inputClass}
+              value={visibility}
+              onChange={(e) => {
+                const v = e.target.value as LoadVisibility
+                setVisibility(v)
+                setOpenBids(defaultOpenForBids(v))
+              }}
+            >
+              {(Object.keys(LOAD_VISIBILITY_LABELS) as LoadVisibility[]).map((v) => (
+                <option key={v} value={v}>{LOAD_VISIBILITY_LABELS[v]}</option>
+              ))}
+            </select>
+          </Field>
+        )}
       </div>
-      <label className="flex cursor-pointer items-start gap-2 text-slate-700">
-        <input type="checkbox" className="mt-1" checked={openBids} onChange={(e) => setOpenBids(e.target.checked)} />
-        <span>
-          {visibility === 'DIRECT' ? (
-            <>
-              Cho phép nhà xe được chỉ định <strong>chào giá</strong> cho tải này (thay vì chỉ chờ chỉ định). Chỉ
-              đúng tài khoản được chỉ định mới đặt giá được.
-            </>
-          ) : (
-            <>
-              <strong>Mở chào giá</strong> cho tải này — nhà xe thấy được tải sẽ đặt giá trực tiếp, bạn chốt một giá
-              là chuyến được tạo ngay. Tắt thì tải chỉ chờ bạn chỉ định nhà xe.
-            </>
-          )}
-        </span>
-      </label>
-      {visibility === 'DIRECT' && (
+      {!invite && (
+        <label className="flex cursor-pointer items-start gap-2 text-slate-700">
+          <input type="checkbox" className="mt-1" checked={openBids} onChange={(e) => setOpenBids(e.target.checked)} />
+          <span>
+            {visibility === 'DIRECT' ? (
+              <>
+                Cho phép nhà xe được chỉ định <strong>chào giá</strong> cho tải này (thay vì chỉ chờ chỉ định). Chỉ
+                đúng tài khoản được chỉ định mới đặt giá được.
+              </>
+            ) : (
+              <>
+                <strong>Mở chào giá</strong> cho tải này — nhà xe thấy được tải sẽ đặt giá trực tiếp, bạn chốt một giá
+                là chuyến được tạo ngay. Tắt thì tải chỉ chờ bạn chỉ định nhà xe.
+              </>
+            )}
+          </span>
+        </label>
+      )}
+      {visibility === 'DIRECT' && !invite && (
         <div className="space-y-2">
           <p className="text-sm font-medium text-slate-700">Chỉ định nhà xe *</p>
           <CarrierPicker carriers={carriers} linkedIds={linkedIds} value={directed} onChange={setDirected} />
         </div>
       )}
+      {!invite && (
       <details className="rounded-lg bg-slate-50 p-3">
         <summary className="cursor-pointer font-medium">Tạo từ đơn trong group (không bắt buộc)</summary>
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
@@ -789,6 +856,7 @@ function CreateLoadDialog({
           khoản của bạn, xoá group không xoá tải này.
         </p>
       </details>
+      )}
     </FormDialog>
   )
 }
@@ -1277,5 +1345,367 @@ function DiscoverRow({
       )}
       {children}
     </div>
+  )
+}
+
+// ----- UI-3: Bảng tin XE TRỐNG (tab con 🚚 Tìm hàng) -----
+
+/**
+ * Nửa còn thiếu của sàn hai chiều (thiết kế UI v2 mục 3.6 + 4): nhà
+ * xe CHỦ ĐỘNG đăng xe đang chờ hàng; chủ hàng "Mời chở" = tạo tải
+ * DIRECT chỉ định đúng nhà xe đó + chỉ định ngay (CreateLoadDialog
+ * chế độ invite — cùng cơ chế chỉ định trực tiếp, không đường chốt
+ * chuyến mới). Feed rút gọn như discover: KHÔNG hiện SĐT; sao đánh
+ * giá tính trực tiếp từ freight_reviews khi hiển thị.
+ */
+export function VehiclePostsTab({
+  ctx,
+  entity,
+  onGoBookings,
+}: {
+  ctx: FreightCtx
+  entity: FreightEntity
+  onGoBookings?: () => void
+}) {
+  const [createOpen, setCreateOpen] = useState(false)
+  const [inviteFor, setInviteFor] = useState<VehiclePostFeedRow | null>(null)
+  const [invited, setInvited] = useState<AcctBooking | null>(null)
+  const [fromFilter, setFromFilter] = useState('')
+  const [toFilter, setToFilter] = useState('')
+  const [err, setErr] = useState('')
+  const data = useLoad(
+    () =>
+      wrap(
+        (async () => {
+          const [feed, myPosts, myVehicles, warehouses, carriers, links] = await Promise.all([
+            listVehicleFeed(),
+            listMyVehiclePosts(ctx.me),
+            listMyVehicles(ctx.me),
+            listMyWarehouses(ctx.me),
+            listAccountDirectory({ onlyCarriers: true }),
+            listMyAccountLinks(ctx.me),
+          ])
+          const carrierIds = [...new Set(feed.map((p) => p.carrier_account_id))]
+          const reviews = await listReviewsForAccounts(carrierIds).catch(() => [] as FreightReview[])
+          return { feed, myPosts, myVehicles, warehouses, carriers, links, reviews }
+        })(),
+      ),
+    [ctx.me],
+  )
+  if (data.error) return <Notice kind="error">{data.error}</Notice>
+  if (!data.data) return <p className="text-slate-600">Đang tải…</p>
+  const { feed, myPosts, myVehicles, warehouses, carriers, links, reviews } = data.data
+  const linked = linkedAccountIds(links, ctx.me)
+  const filtered = sortVehicleFeed(feed).filter(
+    (p) =>
+      (!fromFilter || p.from_province.toLowerCase().includes(fromFilter.toLowerCase())) &&
+      (!toFilter || p.to_province.toLowerCase().includes(toFilter.toLowerCase())),
+  )
+  const ratingOf = (accountId: string) =>
+    formatRatingSummary(reviews.filter((r) => r.reviewee_account_id === accountId))
+
+  async function closePost(p: VehiclePost) {
+    if (!(await confirmDialog('Đóng bài xe trống này? Bài sẽ rời khỏi bảng tin Tìm hàng ngay.'))) return
+    setErr('')
+    try {
+      await closeVehiclePost(p.id)
+      data.reload()
+    } catch (e) {
+      setErr(freightAcctErrText(e))
+    }
+  }
+
+  return (
+    <div className="space-y-4">
+      <section className="space-y-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <h3 className="text-lg font-semibold">🚚 Tìm hàng — xe đang chờ hàng</h3>
+          {entity === 'CARRIER' && (
+            <span className="ml-auto">
+              <Button kind="primary" onClick={() => setCreateOpen(true)}>+ Đăng xe trống</Button>
+            </span>
+          )}
+        </div>
+        <SelfDeclaredNote />
+        <p className="text-slate-600">
+          Bảng tin rút gọn như phía Tìm xe: chỉ thấy tuyến, xe và khung giờ trống — không hiện số điện thoại. Chủ
+          hàng ưng xe nào thì bấm “Mời chở chuyến”: một chuyến chờ nhà xe xác nhận được tạo ngay bằng chỉ định trực
+          tiếp, chi tiết liên lạc chỉ hiện sau khi hai bên chốt chuyến.
+        </p>
+        {invited && (
+          <div className="space-y-2">
+            <Notice>
+              Đã gửi mời chở — chuyến <strong>{invited.code}</strong> đang chờ nhà xe xác nhận. Nhà xe sẽ thấy
+              chuyến trong mục Chuyến của tôi, nhóm “Cần xử lý” của họ.
+            </Notice>
+            {onGoBookings && (
+              <Button kind="secondary" onClick={onGoBookings}>Mở Chuyến của tôi</Button>
+            )}
+          </div>
+        )}
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Lọc tỉnh đi">
+            <input className={inputClass} value={fromFilter} onChange={(e) => setFromFilter(e.target.value)} />
+          </Field>
+          <Field label="Lọc tỉnh đến">
+            <input className={inputClass} value={toFilter} onChange={(e) => setToFilter(e.target.value)} />
+          </Field>
+        </div>
+        {filtered.length === 0 && (
+          <p className="text-slate-600">Chưa có xe trống nào đang đăng mà tài khoản bạn thấy được.</p>
+        )}
+        {filtered.map((p) => (
+          <VehiclePostCard
+            key={p.id}
+            post={p}
+            mine={p.carrier_account_id === ctx.me}
+            rating={ratingOf(p.carrier_account_id)}
+            entity={entity}
+            isShipperAlso={ctx.account.is_shipper}
+            onInvite={() => {
+              setInvited(null)
+              setInviteFor(p)
+            }}
+          />
+        ))}
+      </section>
+
+      {entity === 'CARRIER' && (
+        <Card className="space-y-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-lg font-semibold">Xe trống của tôi</h3>
+            <span className="ml-auto">
+              <Button onClick={() => setCreateOpen(true)}>Đăng xe trống</Button>
+            </span>
+          </div>
+          {err && <Notice kind="error">{err}</Notice>}
+          {myPosts.length === 0 && <p className="text-slate-600">Bạn chưa đăng bài xe trống nào.</p>}
+          {myPosts.map((p) => {
+            const live = isPostOpen(p)
+            return (
+              <div key={p.id} className="space-y-1 border-b border-slate-100 pb-3">
+                <div className="flex flex-wrap items-baseline gap-2">
+                  <span className="font-semibold">
+                    {p.from_province} → {p.to_province}
+                  </span>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-sm font-medium ${TONE_CLASSES[live ? 'blue' : 'gray']}`}
+                  >
+                    {p.status === 'CLOSED' ? 'Đã đóng' : live ? `Đang mở · ${formatTimeLeft(p.available_to)}` : 'Đã hết hạn'}
+                  </span>
+                </div>
+                <p className="text-slate-600">
+                  Trống: {fmtDateTime(p.available_from)} → {fmtDateTime(p.available_to)}
+                  {p.note ? ` · ${p.note}` : ''}
+                </p>
+                {p.status === 'OPEN' && (
+                  <Button kind="secondary" onClick={() => closePost(p)}>Đóng bài</Button>
+                )}
+              </div>
+            )
+          })}
+        </Card>
+      )}
+
+      {createOpen && (
+        <CreateVehiclePostDialog
+          vehicles={myVehicles}
+          onClose={() => setCreateOpen(false)}
+          onSaved={() => {
+            setCreateOpen(false)
+            data.reload()
+          }}
+        />
+      )}
+      {inviteFor && (
+        <CreateLoadDialog
+          warehouses={warehouses}
+          carriers={carriers}
+          linkedIds={linked}
+          invite={{
+            carrierAccountId: inviteFor.carrier_account_id,
+            carrierName: inviteFor.carrier_display_name ?? 'Nhà xe',
+            fromProvince: inviteFor.from_province,
+            toProvince: inviteFor.to_province,
+            vehicleType: inviteFor.vehicle_type,
+          }}
+          onClose={() => setInviteFor(null)}
+          onCreated={() => {
+            setInviteFor(null)
+            data.reload()
+          }}
+          onInvited={(b) => {
+            setInviteFor(null)
+            setInvited(b)
+            data.reload()
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+/** Thẻ bài đăng xe trống trên feed (kiểu mạng xã hội, đối xứng thẻ tải DiscoverRow). */
+function VehiclePostCard({
+  post,
+  mine,
+  rating,
+  entity,
+  isShipperAlso,
+  onInvite,
+}: {
+  post: VehiclePostFeedRow
+  mine: boolean
+  /** Tóm tắt sao của nhà xe, tính từ freight_reviews (vd "4,5★ (3 đánh giá)"). */
+  rating: string
+  entity: FreightEntity
+  isShipperAlso: boolean
+  onInvite: () => void
+}) {
+  const name = post.carrier_display_name ?? 'Nhà xe'
+  return (
+    <div className="space-y-1 rounded-xl border border-slate-200 bg-white p-3 shadow-sm">
+      <div className="flex flex-wrap items-center gap-2">
+        <span
+          aria-hidden
+          className="flex h-9 w-9 items-center justify-center rounded-full bg-brand-50 font-semibold text-brand-700"
+        >
+          {name.trim().charAt(0).toUpperCase() || '?'}
+        </span>
+        <span className="font-semibold">{name}</span>
+        <span className="text-slate-600">★ {rating}</span>
+        {mine && (
+          <span className="rounded bg-amber-100 px-2 py-0.5 text-sm font-medium text-amber-800">Của tôi</span>
+        )}
+        <span className="ml-auto text-sm text-slate-500">{formatPostedAgo(post.created_at)}</span>
+      </div>
+      <div className="flex flex-wrap items-baseline gap-2">
+        <span className="font-semibold">
+          {post.from_province} → {post.to_province}
+        </span>
+        <span className={`rounded-full px-2 py-0.5 text-sm font-medium ${TONE_CLASSES.blue}`}>
+          {formatTimeLeft(post.available_to)}
+        </span>
+      </div>
+      <p className="text-slate-600">
+        {post.vehicle_type ? `Xe: ${post.vehicle_type}` : 'Chưa gắn xe cụ thể — chốt xe khi xác nhận chuyến'}
+        {post.vehicle_payload_kg ? ` · Tải trọng ${post.vehicle_payload_kg} kg` : ''}
+        {post.vehicle_plate ? ` · Biển số ${post.vehicle_plate}` : ''}
+      </p>
+      <p className="text-slate-600">
+        Trống: {fmtDateTime(post.available_from)} → {fmtDateTime(post.available_to)}
+        {post.note ? ` · ${post.note}` : ''}
+      </p>
+      {mine ? (
+        <p className="text-slate-500">
+          {entity === 'CARRIER'
+            ? 'Bài của bạn — đóng bài ở mục “Xe trống của tôi” bên dưới.'
+            : 'Đây là bài phía Nhà xe của chính tài khoản bạn nên không tự mời chở được — tự vận chuyển đi đường chỉ định trực tiếp khi đăng tải.'}
+        </p>
+      ) : entity === 'SHIPPER' ? (
+        <div className="flex flex-wrap gap-2 pt-1">
+          <Button kind="primary" onClick={onInvite}>Mời chở chuyến</Button>
+        </div>
+      ) : (
+        <p className="text-slate-500">
+          {isShipperAlso
+            ? 'Bạn đang xem với vai Nhà xe — chuyển sang vai Chủ hàng ở trên để mời chở xe này.'
+            : 'Đăng ký thêm vai trò Chủ hàng trong mục Hồ sơ & Kết nối để mời chở.'}
+        </p>
+      )}
+    </div>
+  )
+}
+
+// ----- Dialog đăng xe trống (phía nhà xe) -----
+
+function CreateVehiclePostDialog({
+  vehicles,
+  onClose,
+  onSaved,
+}: {
+  vehicles: Awaited<ReturnType<typeof listMyVehicles>>
+  onClose: () => void
+  onSaved: () => void
+}) {
+  const [vehicleId, setVehicleId] = useState('')
+  const [fromProvince, setFromProvince] = useState('')
+  const [toProvince, setToProvince] = useState('')
+  const [from, setFrom] = useState('')
+  const [to, setTo] = useState('')
+  const [note, setNote] = useState('')
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  async function submit() {
+    const v = validateVehiclePostInput({
+      from_province: fromProvince,
+      to_province: toProvince,
+      available_from: localToIso(from),
+      available_to: localToIso(to),
+    })
+    if (v.length) {
+      setErr(v.join(' '))
+      return
+    }
+    setBusy(true)
+    setErr('')
+    try {
+      await createVehiclePost({
+        vehicleId: vehicleId || null,
+        fromProvince: fromProvince.trim(),
+        toProvince: toProvince.trim(),
+        availableFrom: localToIso(from) as string,
+        availableTo: localToIso(to) as string,
+        note: strOrNull(note),
+      })
+      onSaved()
+    } catch (e) {
+      setErr(freightAcctErrText(e))
+      setBusy(false)
+    }
+  }
+
+  return (
+    <FormDialog title="Đăng xe trống" onClose={onClose} onSubmit={submit} submitText="Đăng bài" busy={busy} error={err}>
+      <p className="text-slate-600">
+        Bài đăng hiện trên bảng tin Tìm hàng cho mọi chủ hàng (bản rút gọn — không hiện số điện thoại của bạn).
+        Chủ hàng ưng xe sẽ bấm “Mời chở” và bạn nhận một chuyến chờ xác nhận. Tối đa 10 bài đang mở cùng lúc;
+        bài tự rời feed khi qua giờ trống đến.
+      </p>
+      <div className="grid gap-3 sm:grid-cols-2">
+        <Field label="Xe của tôi">
+          <select className={inputClass} value={vehicleId} onChange={(e) => setVehicleId(e.target.value)}>
+            <option value="">— Chưa gắn xe cụ thể —</option>
+            {vehicles.filter((v) => v.active).map((v) => (
+              <option key={v.id} value={v.id}>
+                {v.plate} — {v.vehicle_type}
+                {v.payload_kg ? ` · ${v.payload_kg} kg` : ''}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field label="Ghi chú">
+          <input
+            className={inputClass}
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            placeholder="VD: Nhận hàng lẻ, ghép chuyến được"
+          />
+        </Field>
+        <Field label="Tỉnh đi (xe đang trống ở) *">
+          <input className={inputClass} value={fromProvince} onChange={(e) => setFromProvince(e.target.value)} />
+        </Field>
+        <Field label="Tỉnh đến (chạy được tới) *">
+          <input className={inputClass} value={toProvince} onChange={(e) => setToProvince(e.target.value)} />
+        </Field>
+        <Field label="Trống từ *">
+          <input type="datetime-local" className={inputClass} value={from} onChange={(e) => setFrom(e.target.value)} />
+        </Field>
+        <Field label="Trống đến *">
+          <input type="datetime-local" className={inputClass} value={to} onChange={(e) => setTo(e.target.value)} />
+        </Field>
+      </div>
+    </FormDialog>
   )
 }

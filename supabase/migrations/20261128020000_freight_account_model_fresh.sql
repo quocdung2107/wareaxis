@@ -51,6 +51,17 @@
 --   POD_CONFIRMED chỉ đến được qua freight_acct_confirm_pod (xác nhận
 --   nguyên tử cả bản ghi pod_records lẫn trạng thái chuyến).
 --
+--   UI-3 (mục 11): bảng freight_vehicle_posts (bài đăng XE TRỐNG của
+--   nhà xe — nửa còn thiếu của sàn hai chiều) + view feed rút gọn
+--   freight_vehicle_posts_feed (không SĐT) + RPC
+--   freight_acct_create_vehicle_post / freight_acct_close_vehicle_post.
+--   Hết hạn lười theo available_to (không trạng thái EXPIRED). "Mời
+--   chở" phía client = freight_acct_create_load DIRECT chỉ định nhà
+--   xe của bài đăng — không thêm RPC chốt chuyến mới. Mã lỗi UI-3:
+--   invalid_route, invalid_window, vehicle_not_owned,
+--   too_many_open_posts, post_not_found, not_owner, post_not_open
+--   (+ not_carrier dùng chung).
+--
 -- Nội dung:
 --   Mỗi tài khoản (auth.users) có MỘT hồ sơ đăng ký riêng
 --   (freight_account_profiles, hai cờ độc lập is_shipper / is_carrier),
@@ -3173,13 +3184,216 @@ EXCEPTION WHEN OTHERS THEN
 END;
 $$;
 
+-- ---------------------------------------------------------------------
+-- 11. UI-3 — BÀI ĐĂNG XE TRỐNG (nửa còn thiếu của sàn hai chiều)
+-- Thiết kế: thiet-ke-ui-ux-san-van-tai-v2.md mục 3.6 + 4 + 7. Trước
+-- đợt này sàn chỉ có MỘT chiều: chủ hàng đăng tải (freight_loads),
+-- nhà xe thụ động chờ chào giá/chỉ định. Đợt này nhà xe CHỦ ĐỘNG đăng
+-- "xe trống tuyến X, trống từ giờ A đến giờ B" lên bảng tin Tìm hàng;
+-- chủ hàng thấy xe phù hợp thì bấm "Mời chở" = tạo tải DIRECT chỉ
+-- định đúng nhà xe đó (RPC freight_acct_create_load sẵn có — KHÔNG
+-- thêm đường chốt chuyến mới).
+--   * Feed rút gọn như freight_loads_discover: chỉ tên nhà xe, tuyến,
+--     xe (biển số/loại/tải trọng nếu gắn xe), cửa sổ trống, ghi chú —
+--     KHÔNG số điện thoại liên hệ.
+--   * Bài hết hạn (available_to < now()) tự vắng khỏi feed và khỏi
+--     policy đọc của người khác — hết hạn LƯỜI, không cron, không
+--     trạng thái EXPIRED (status chỉ OPEN/CLOSED; "còn hiệu lực" là
+--     điều kiện suy ra từ available_to như bid hết hạn ở T2).
+--   * Ghi CHỈ qua RPC (không policy INSERT/UPDATE/DELETE).
+-- Thứ tự: phần này đứng SAU freight_my_vehicles (Phần 2),
+-- freight_account_profiles (Phần 2) và freight_reviews (Phần 10 —
+-- client tính sao từ đó khi hiển thị feed, SQL không tổng hợp điểm).
+-- ---------------------------------------------------------------------
+
+-- ----- 11.1 Bảng bài đăng xe trống -----
+
+CREATE TABLE IF NOT EXISTS public.freight_vehicle_posts (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  -- Tài khoản nhà xe sở hữu bài đăng (= auth.users id).
+  carrier_account_id uuid NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
+  -- Xe cụ thể của nhà xe (không bắt buộc — đăng trống theo tuyến/giờ
+  -- trước, chốt xe sau cũng được); xe bị xoá thì bài giữ nguyên, mất
+  -- gắn xe (ON DELETE SET NULL).
+  my_vehicle_id uuid REFERENCES public.freight_my_vehicles (id) ON DELETE SET NULL,
+  from_province text NOT NULL,
+  to_province text NOT NULL,
+  available_from timestamptz NOT NULL,
+  available_to timestamptz NOT NULL,
+  note text,
+  status text NOT NULL DEFAULT 'OPEN' CHECK (status IN ('OPEN', 'CLOSED')),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CHECK (available_to > available_from)
+);
+CREATE INDEX IF NOT EXISTS idx_freight_vehicle_posts_feed ON public.freight_vehicle_posts (status, available_to);
+CREATE INDEX IF NOT EXISTS idx_freight_vehicle_posts_carrier ON public.freight_vehicle_posts (carrier_account_id, status);
+CREATE INDEX IF NOT EXISTS idx_freight_vehicle_posts_route ON public.freight_vehicle_posts (from_province, to_province);
+
+DROP TRIGGER IF EXISTS trg_freight_vehicle_posts_touch ON public.freight_vehicle_posts;
+CREATE TRIGGER trg_freight_vehicle_posts_touch BEFORE UPDATE ON public.freight_vehicle_posts
+  FOR EACH ROW EXECUTE FUNCTION public.freight_touch_updated_at();
+
+-- ----- 11.2 RLS -----
+-- Đọc: bài của chính mình (mọi trạng thái, kể cả đã hết hạn — để chủ
+-- sở hữu quản lý/đóng) HOẶC bài OPEN còn hạn của nhà xe khác. Biểu
+-- thức policy CHỈ so sánh cột của chính bảng này với auth.uid() —
+-- KHÔNG subquery trần sang bảng freight khác (quy tắc chống đệ quy
+-- RLS ở Phần 5). Ghi chỉ qua RPC ở 11.4.
+
+ALTER TABLE public.freight_vehicle_posts ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS freight_vehicle_posts_select ON public.freight_vehicle_posts;
+CREATE POLICY freight_vehicle_posts_select ON public.freight_vehicle_posts
+  FOR SELECT TO authenticated USING (
+    carrier_account_id = auth.uid()
+    OR (status = 'OPEN' AND available_to >= now())
+  );
+
+GRANT SELECT ON public.freight_vehicle_posts TO authenticated;
+
+-- ----- 11.3 View feed xe trống (bản rút gọn, mẫu freight_loads_discover) -----
+-- Chỉ bài OPEN còn hạn của MỌI nhà xe (kể cả của người gọi — client
+-- tự gắn nhãn "Của tôi"). Kèm tên hiển thị của nhà xe và thông tin xe
+-- đã gắn (biển số/loại/tải trọng). CỐ Ý KHÔNG có contact_phone hay
+-- bất kỳ SĐT nào: feed là bản rút gọn trước khi chốt, liên lạc qua
+-- hành động "Mời chở" trong sàn. Sao đánh giá KHÔNG tính ở đây —
+-- client tính từ freight_reviews khi hiển thị (nguyên tắc T4).
+-- View chạy với quyền owner (bỏ qua RLS bảng gốc) như discover —
+-- điều kiện lọc nằm trong WHERE.
+
+CREATE OR REPLACE VIEW public.freight_vehicle_posts_feed AS
+SELECT
+  vp.id,
+  vp.carrier_account_id,
+  ap.display_name AS carrier_display_name,
+  vp.my_vehicle_id,
+  v.plate AS vehicle_plate,
+  v.vehicle_type AS vehicle_type,
+  v.payload_kg AS vehicle_payload_kg,
+  vp.from_province,
+  vp.to_province,
+  vp.available_from,
+  vp.available_to,
+  vp.note,
+  vp.status,
+  vp.created_at,
+  vp.updated_at
+FROM public.freight_vehicle_posts vp
+LEFT JOIN public.freight_account_profiles ap ON ap.account_id = vp.carrier_account_id
+LEFT JOIN public.freight_my_vehicles v ON v.id = vp.my_vehicle_id
+WHERE vp.status = 'OPEN'
+  AND vp.available_to >= now();
+GRANT SELECT ON public.freight_vehicle_posts_feed TO authenticated;
+
+-- ----- 11.4 RPC ghi bài đăng xe trống -----
+
+/**
+ * Nhà xe đăng một bài xe trống. Caller phải có vai trò CARRIER trong
+ * hồ sơ tài khoản. Xe gắn kèm (nếu có) phải thuộc caller. Giới hạn
+ * mềm: tối đa 10 bài OPEN còn hiệu lực mỗi nhà xe (bài đã hết hạn
+ * không tính — chủ sở hữu vẫn nên đóng tay cho gọn).
+ * Mã lỗi: not_carrier, invalid_route, invalid_window,
+ * vehicle_not_owned, too_many_open_posts.
+ */
+CREATE OR REPLACE FUNCTION public.freight_acct_create_vehicle_post(
+  p_vehicle_id uuid, p_from text, p_to text,
+  p_from_ts timestamptz, p_to_ts timestamptz, p_note text
+)
+RETURNS public.freight_vehicle_posts
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid uuid := public.freight_require_uid();
+  v_row public.freight_vehicle_posts;
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM public.freight_account_profiles ap
+    WHERE ap.account_id = v_uid AND ap.is_carrier
+  ) THEN
+    RAISE EXCEPTION 'not_carrier';
+  END IF;
+  IF COALESCE(btrim(p_from), '') = '' OR COALESCE(btrim(p_to), '') = '' THEN
+    RAISE EXCEPTION 'invalid_route';
+  END IF;
+  IF p_from_ts IS NULL OR p_to_ts IS NULL OR p_to_ts <= p_from_ts OR p_to_ts < now() THEN
+    RAISE EXCEPTION 'invalid_window';
+  END IF;
+  IF p_vehicle_id IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM public.freight_my_vehicles v
+    WHERE v.id = p_vehicle_id AND v.account_id = v_uid
+  ) THEN
+    RAISE EXCEPTION 'vehicle_not_owned';
+  END IF;
+  IF (
+    SELECT count(*) FROM public.freight_vehicle_posts vp
+    WHERE vp.carrier_account_id = v_uid AND vp.status = 'OPEN' AND vp.available_to >= now()
+  ) >= 10 THEN
+    RAISE EXCEPTION 'too_many_open_posts';
+  END IF;
+  INSERT INTO public.freight_vehicle_posts
+    (carrier_account_id, my_vehicle_id, from_province, to_province, available_from, available_to, note, status)
+  VALUES
+    (v_uid, p_vehicle_id, btrim(p_from), btrim(p_to), p_from_ts, p_to_ts,
+     NULLIF(btrim(COALESCE(p_note, '')), ''), 'OPEN')
+  RETURNING * INTO v_row;
+  RETURN v_row;
+END;
+$$;
+
+/**
+ * Chủ sở hữu đóng bài xe trống của mình (không còn nhận mời chở).
+ * Mã lỗi: post_not_found, not_owner, post_not_open.
+ */
+CREATE OR REPLACE FUNCTION public.freight_acct_close_vehicle_post(p_post_id uuid)
+RETURNS public.freight_vehicle_posts
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid uuid := public.freight_require_uid();
+  v_post public.freight_vehicle_posts;
+  v_row public.freight_vehicle_posts;
+BEGIN
+  SELECT * INTO v_post FROM public.freight_vehicle_posts WHERE id = p_post_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'post_not_found';
+  END IF;
+  IF v_post.carrier_account_id IS DISTINCT FROM v_uid THEN
+    RAISE EXCEPTION 'not_owner';
+  END IF;
+  IF v_post.status <> 'OPEN' THEN
+    RAISE EXCEPTION 'post_not_open';
+  END IF;
+  UPDATE public.freight_vehicle_posts SET status = 'CLOSED' WHERE id = v_post.id
+  RETURNING * INTO v_row;
+  RETURN v_row;
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.freight_acct_create_vehicle_post(uuid, text, text, timestamptz, timestamptz, text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.freight_acct_close_vehicle_post(uuid) TO authenticated;
+
+-- Realtime cho bảng xe trống (guarded như Phần 10).
+DO $$
+BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.freight_vehicle_posts;
+EXCEPTION WHEN OTHERS THEN
+  RAISE NOTICE 'Khong them duoc bang freight_vehicle_posts vao publication supabase_realtime (%). Kiem tra thu cong neu can Realtime.', SQLERRM;
+END;
+$$;
+
 -- =====================================================================
 -- KIỂM CHỨNG SAU KHI ÁP (chạy tay trong SQL Editor):
 --
--- 1) Các bảng/view freight_* đã tồn tại (kỳ vọng 16 bảng + 1 view,
+-- 1) Các bảng/view freight_* đã tồn tại (kỳ vọng 17 bảng + 2 view,
 --    gồm freight_bids + freight_bid_history của T2, pod_records +
 --    freight_records của T3, freight_reviews +
---    freight_driver_locations của T4):
+--    freight_driver_locations của T4, freight_vehicle_posts +
+--    view freight_vehicle_posts_feed của UI-3):
 --    SELECT table_name, table_type FROM information_schema.tables
 --    WHERE table_schema = 'public' AND table_name LIKE 'freight%'
 --    ORDER BY table_name;
@@ -3217,6 +3431,19 @@ $$;
 --    WHERE n.nspname = 'public'
 --      AND proname IN ('freight_acct_create_review', 'freight_acct_ping_location');
 --
+-- 3e) UI-3: bảng + view feed xe trống + 2 RPC ghi:
+--    SELECT table_name, table_type FROM information_schema.tables
+--    WHERE table_schema = 'public'
+--      AND table_name IN ('freight_vehicle_posts', 'freight_vehicle_posts_feed');
+--    SELECT proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+--    WHERE n.nspname = 'public'
+--      AND proname IN ('freight_acct_create_vehicle_post',
+--                      'freight_acct_close_vehicle_post');
+--    Feed rút gọn KHÔNG được chứa SĐT — kiểm cột của view:
+--    SELECT column_name FROM information_schema.columns
+--    WHERE table_schema = 'public'
+--      AND table_name = 'freight_vehicle_posts_feed' ORDER BY ordinal_position;
+--
 -- 4) Thử luồng bằng 2 tài khoản test thật (khớp kịch bản nghiệm thu
 --    trong huong-dan-reset-va-cai-lai-freight.md):
 --    - Tài khoản A: mở app -> Tìm xe & chuyến -> đăng ký hồ sơ (chủ kho
@@ -3251,6 +3478,8 @@ $$;
 --     bucket 'pod-documents'    -> storage mục 9 (T3)         [CO]
 --     freight_reviews           -> mục 10 + RLS mục 10 (T4)   [CO]
 --     freight_driver_locations  -> mục 10 + RLS mục 10 (T4)   [CO]
+--     freight_vehicle_posts     -> mục 11 + RLS mục 11 (UI-3) [CO]
+--     freight_vehicle_posts_feed -> view mục 11 (UI-3)       [CO]
 --   RPC client gọi (freightAccount.ts):
 --     freight_acct_upsert_profile, freight_acct_invite_link,
 --     freight_acct_respond_link, freight_acct_create_load,
@@ -3277,6 +3506,9 @@ $$;
 --       -> mục 9, GRANT EXECUTE cho anon + authenticated.   [CO]
 --     freight_acct_create_review, freight_acct_ping_location
 --       -> mục 10 kèm GRANT EXECUTE.                        [DU 2/2]
+--     freight_acct_create_vehicle_post,
+--     freight_acct_close_vehicle_post
+--       -> mục 11 kèm GRANT EXECUTE.                        [DU 2/2]
 --   Client KHÔNG còn tham chiếu: freight_org_profiles,
 --   freight_carrier_profiles, freight_warehouse_profiles,
 --   freight_vehicles, freight_drivers, freight_service_routes,
