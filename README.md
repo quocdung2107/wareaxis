@@ -215,14 +215,15 @@ tên **Tìm xe & chuyến** (Kho → Hệ thống), kèm trang **Điều khoản
 Đã có trong code:
 
 - Migration gộp bản sạch `supabase/migrations/20261128020000_freight_account_model_fresh.sql`:
-  toàn bộ schema freight ở trạng thái cuối của mô hình tài khoản — 14 bảng `freight_*`
+  toàn bộ schema freight ở trạng thái cuối của mô hình tài khoản — 16 bảng `freight_*`
   (`freight_account_profiles`, `freight_my_warehouses/vehicles/drivers/routes`,
   `freight_account_links`, `freight_loads`, `freight_bookings`,
   `freight_booking_events`, `freight_load_groups`, từ R2: `freight_bids`,
-  `freight_bid_history`, từ T3: `pod_records`, `freight_records`), view
+  `freight_bid_history`, từ T3: `pod_records`, `freight_records`, từ T4:
+  `freight_reviews`, `freight_driver_locations`), view
   `freight_loads_discover` (có cột `open_for_bids`), RLS theo tài khoản và chỉ bộ RPC
-  `freight_acct_*` (12 RPC của R1 + 6 RPC chào giá của R2 + 13 RPC của T3, cộng RPC
-  công khai `freight_public_tracking`). Chỉ tạo đối tượng `freight_*` (ngoại lệ duy
+  `freight_acct_*` (12 RPC của R1 + 6 RPC chào giá của R2 + 13 RPC của T3 + 2 RPC
+  của T4, cộng RPC công khai `freight_public_tracking`). Chỉ tạo đối tượng `freight_*` (ngoại lệ duy
   nhất: bucket storage `pod-documents` cho ảnh POD); trạng thái chuyến ánh xạ một
   chiều sang 6 trạng thái đơn cũ qua lớp đồng bộ bọc lỗi (`freight_sync_order`).
 - **R2 — T2 chào giá** (đã có trong file fresh): nhà xe đặt giá vào tải đang mở
@@ -248,17 +249,31 @@ tên **Tìm xe & chuyến** (Kho → Hệ thống), kèm trang **Điều khoản
   tổng, đánh dấu đã thanh toán ngoài app hai phía xác nhận; thẻ chuyến hiển thị đủ
   biển số/loại xe/tải trọng, tên + SĐT tài xế và SĐT đối tác cho cả hai phía.
   Hướng dẫn: `wms-nang-cap/huong-dan-t3-pod-tracking-cuoc.md`.
+- **T4 — Đánh giá tham khảo + GPS mức 2** (đã có trong file fresh): sau chuyến
+  `COMPLETED`, hai phía đánh giá lẫn nhau (`freight_reviews`, mỗi phía 1 lần/chuyến,
+  hiển thị thuần tham khảo trên hồ sơ/thư mục — **không** có điểm tổng hợp lưu sẵn,
+  không dùng để chặn/lọc). GPS mức 2: tài xế/nhà xe chủ động bật chia sẻ vị trí
+  trong chuyến đang chạy (`freight_driver_locations`, chỉ `PICKED_UP`/`IN_TRANSIT`,
+  tắt là dừng; chỉ hai phía của chuyến xem được — trang tracking công khai không có
+  vị trí). Kèm **bản sửa luồng xác nhận POD**: trạng thái `POD_CONFIRMED` chỉ đến
+  được qua panel POD (`freight_acct_confirm_pod`) — nút hành động generic không còn
+  "Xác nhận POD", `advance_booking` từ chối bằng mã `pod_confirm_via_panel`, và nút
+  Hoàn thành trong thẻ chuyến bị khoá kèm lý do khi POD chưa xác nhận / cước đang
+  tranh chấp. Hướng dẫn: `wms-nang-cap/huong-dan-t4-danh-gia-gps.md`.
 - Domain thuần `src/domain/freight/` (máy trạng thái Load/Booking giữ nguyên từ T1,
   ánh xạ sang đơn cũ, validate mềm hồ sơ tự khai, logic tài khoản ở `account.ts`,
-  logic chào giá ở `bid.ts`, logic POD ở `pod.ts`, logic cước ở `record.ts`) + test
+  logic chào giá ở `bid.ts`, logic POD ở `pod.ts`, logic cước ở `record.ts`, logic
+  đánh giá ở `review.ts`, logic vị trí ở `location.ts`) + test
   `tests/freight.test.ts`, `tests/freight-account.test.ts`, `tests/freight-bid.test.ts`,
-  `tests/freight-t3.test.ts`.
+  `tests/freight-t3.test.ts`, `tests/freight-t4.test.ts`.
 - API client `src/shared/supabase/freightAccount.ts` (file `freight.ts` chỉ còn phần
   nền dùng chung + đọc groups/orders_view tối thiểu + tra cứu tracking công khai);
   UI bằng **dialog Thêm/Sửa** (component `FormDialog` dùng chung): tab Đăng ký của
   tôi / Tìm xe & Tải (gồm khối “Đang mở chào giá” + “Chào giá của tôi”, dialog Xem
-  chào giá phía chủ tải) / Chuyến của tôi (gồm panel “POD, cước & link theo dõi”
-  trong từng thẻ chuyến) / Kết nối; trang công khai `#/track/<token>` cho khách nhận.
+  chào giá phía chủ tải) / Chuyến của tôi (gồm panel “POD, cước & link theo dõi”,
+  khối “Vị trí chuyến (GPS)” và khối “Đánh giá đối tác” trong từng thẻ chuyến) /
+  Kết nối (thư mục hiện tóm tắt đánh giá tham khảo của từng đối tác); trang công
+  khai `#/track/<token>` cho khách nhận.
 
 ### Quy trình phát triển freight: RESET — CÀI MỚI (không di trú)
 

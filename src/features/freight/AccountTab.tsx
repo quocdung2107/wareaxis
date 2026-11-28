@@ -9,10 +9,12 @@ import {
   deleteMyWarehouse,
   freightAcctErrText,
   listAccountDirectory,
+  listBookingsByIds,
   listMyDrivers,
   listMyRoutes,
   listMyVehicles,
   listMyWarehouses,
+  listReviewsForAccount,
   saveMyDriver,
   saveMyRoute,
   saveMyVehicle,
@@ -22,6 +24,7 @@ import {
   setMyVehicleActive,
   setMyWarehouseActive,
   upsertMyAccountProfile,
+  type FreightReview,
   type MyDriver,
   type MyRoute,
   type MyVehicle,
@@ -29,8 +32,9 @@ import {
 } from '../../shared/supabase/freightAccount'
 import { validateDriver, validateServiceRoute, validateVehicle } from '../../domain/freight/profile'
 import { validateWarehouse } from '../../domain/freight/account'
+import { formatRatingSummary, starsText } from '../../domain/freight/review'
 import { ProfileDialog } from './ProfileDialog'
-import { SelfDeclaredNote, fmtDate, numOrNull, strOrNull, type FreightCtx } from './shared'
+import { SelfDeclaredNote, fmtDate, fmtDateTime, numOrNull, strOrNull, type FreightCtx } from './shared'
 
 const wrap = <T,>(p: Promise<T>): Promise<T> =>
   p.catch((e) => {
@@ -130,6 +134,8 @@ export default function AccountTab({ ctx, onAccountChanged }: { ctx: FreightCtx;
           onDrop={() => dropRole('carrier')}
         />
       </div>
+
+      <MyReviewsSection ctx={ctx} />
 
       {a.is_shipper && <WarehousesSection ctx={ctx} items={warehouses} onChanged={data.reload} />}
       {a.is_carrier && (
@@ -713,5 +719,51 @@ function RouteDialog({ ctx, initial, onClose, onSaved }: { ctx: FreightCtx; init
       </div>
       <p className="text-slate-500">Giá tham chiếu là giá bạn tự công bố để đối tác tham khảo, không phải cam kết.</p>
     </FormDialog>
+  )
+}
+
+/**
+ * T4: đánh giá TÔI NHẬN ĐƯỢC từ đối tác sau các chuyến COMPLETED.
+ * Thuần tham khảo — hiển thị đúng như đối tác đã gửi, điểm trung bình
+ * tính tại chỗ từ các dòng đánh giá (không có điểm tổng hợp lưu sẵn).
+ */
+function MyReviewsSection({ ctx }: { ctx: FreightCtx }) {
+  const data = useLoad(
+    () =>
+      wrap(
+        (async () => {
+          const reviews = await listReviewsForAccount(ctx.me)
+          const [directory, bookings] = await Promise.all([
+            listAccountDirectory().catch(() => []),
+            listBookingsByIds([...new Set(reviews.map((r) => r.booking_id))]).catch(() => []),
+          ])
+          return { reviews, directory, bookings }
+        })(),
+      ),
+    [ctx.me],
+  )
+  if (data.error) return null
+  if (!data.data) return null
+  const { reviews, directory, bookings } = data.data
+  const nameOf = (id: string) => directory.find((p) => p.account_id === id)?.display_name ?? id.slice(0, 8)
+  const codeOf = (bookingId: string) => bookings.find((b) => b.id === bookingId)?.code ?? ''
+  return (
+    <Card className="space-y-3">
+      <h3 className="text-lg font-semibold">Đánh giá tôi nhận được</h3>
+      <p className="text-slate-600">
+        Tóm tắt: <span className="font-medium text-slate-800">{formatRatingSummary(reviews)}</span> — đánh giá của
+        đối tác sau các chuyến đã hoàn thành, chỉ để tham khảo.
+      </p>
+      {reviews.length === 0 && <p className="text-slate-600">Chưa có đánh giá nào.</p>}
+      {(reviews as FreightReview[]).map((r) => (
+        <div key={r.id} className="border-b border-slate-100 pb-2">
+          <p className="text-slate-600">
+            <span className="text-amber-500">{starsText(r.stars)}</span> · {nameOf(r.reviewer_account_id)}
+            {codeOf(r.booking_id) ? ` · chuyến ${codeOf(r.booking_id)}` : ''} · {fmtDateTime(r.created_at)}
+          </p>
+          {r.comment && <p className="text-slate-600">“{r.comment}”</p>}
+        </div>
+      ))}
+    </Card>
   )
 }

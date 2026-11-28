@@ -39,6 +39,18 @@
 --   cannot_confirm_own_payment, payment_already_confirmed,
 --   tracking_not_found.
 --
+--   T4 (mục 10): bảng freight_reviews (đánh giá tham khảo hai phía sau
+--   COMPLETED — hiển thị thuần tuý, KHÔNG tổng hợp điểm vào hồ sơ) +
+--   bảng freight_driver_locations (GPS mức 2: tài xế/nhà xe chủ động
+--   bật chia sẻ, chỉ chảy khi chuyến đang chạy, chỉ hai phía xem
+--   được); RPC freight_acct_create_review / freight_acct_ping_location.
+--   Mã lỗi T4: booking_not_completed, review_exists, invalid_stars,
+--   cannot_review_self, not_carrier_side, invalid_coords,
+--   trip_not_running. Kèm bản sửa luồng POD: advance_booking từ chối
+--   advance thẳng sang POD_CONFIRMED bằng mã pod_confirm_via_panel —
+--   POD_CONFIRMED chỉ đến được qua freight_acct_confirm_pod (xác nhận
+--   nguyên tử cả bản ghi pod_records lẫn trạng thái chuyến).
+--
 -- Nội dung:
 --   Mỗi tài khoản (auth.users) có MỘT hồ sơ đăng ký riêng
 --   (freight_account_profiles, hai cờ độc lập is_shipper / is_carrier),
@@ -1372,6 +1384,15 @@ BEGIN
   -- được; uỷ thác tại đây để không còn đường vòng qua advance.
   IF p_to_status = 'COMPLETED' THEN
     RETURN public.freight_acct_complete_booking(p_booking_id, p_note);
+  END IF;
+  -- POD_CONFIRMED CHỈ đến được qua freight_acct_confirm_pod (Phần 9):
+  -- advance thẳng sang POD_CONFIRMED chỉ đổi trạng thái booking mà
+  -- KHÔNG xác nhận bản ghi pod_records (vẫn SUBMITTED), khiến chủ hàng
+  -- tưởng đã xong nhưng complete_booking chặn bằng pod_not_confirmed.
+  -- Chặn tại đây (kể cả từ DELIVERED hay DISPUTED) để mọi đường gọi đều
+  -- nhận một mã lỗi nhất quán, hướng về panel POD.
+  IF p_to_status = 'POD_CONFIRMED' THEN
+    RAISE EXCEPTION 'pod_confirm_via_panel';
   END IF;
   SELECT * INTO v_b FROM public.freight_bookings WHERE id = p_booking_id FOR UPDATE;
   IF NOT FOUND THEN
@@ -2961,12 +2982,192 @@ GRANT EXECUTE ON FUNCTION public.freight_acct_confirm_payment(uuid) TO authentic
 GRANT EXECUTE ON FUNCTION public.freight_acct_dispute_record(uuid, text) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.freight_acct_pod_path_visible(text) TO authenticated;
 
+-- ---------------------------------------------------------------------
+-- 10. T4 — ĐÁNH GIÁ THAM KHẢO HAI PHÍA + GPS MỨC 2 (VỊ TRÍ TÀI XẾ)
+-- Thiết kế: thiet-ke-lop-trung-gian-giao-tiep-v1.md mục T4 + đối
+-- tượng 12 (đánh giá) + bảng driver_locations. Triết lý Bản A:
+--   * Đánh giá THUẦN THAM KHẢO: chỉ hiển thị trên hồ sơ phía được
+--     đánh giá; KHÔNG có cột/bảng tổng hợp điểm, KHÔNG dùng để chặn,
+--     lọc hay sắp xếp — điểm trung bình tính lúc hiển thị phía client
+--     từ các dòng freight_reviews. Mỗi phía 1 đánh giá/chuyến, chỉ
+--     sau COMPLETED, không sửa/xoá ở bản này.
+--   * GPS mức 2: tài xế/nhà xe CHỦ ĐỘNG bật chia sẻ; vị trí chỉ chảy
+--     khi chuyến đang chạy (PICKED_UP / IN_TRANSIT) và chỉ hai phía
+--     của chuyến (+ tài xế liên kết) xem được. Trang tracking công
+--     khai KHÔNG có vị trí. Dữ liệu vị trí là nhạy cảm — cổng PL-04
+--     (Bản B): bản này mới thử nghiệm nội bộ.
+-- Thứ tự: phần này đứng SAU freight_bookings (Phần 3) và helper
+-- freight_acct_booking_visible / freight_acct_actor_side (Phần 2/5).
+-- ---------------------------------------------------------------------
+
+-- ----- 10.1 Bảng đánh giá + vị trí -----
+
+CREATE TABLE IF NOT EXISTS public.freight_reviews (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  booking_id uuid NOT NULL REFERENCES public.freight_bookings (id) ON DELETE CASCADE,
+  reviewer_account_id uuid NOT NULL,
+  reviewee_account_id uuid NOT NULL,
+  reviewer_side text NOT NULL CHECK (reviewer_side IN ('SHIPPER', 'CARRIER')),
+  stars int NOT NULL CHECK (stars BETWEEN 1 AND 5),
+  comment text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  UNIQUE (booking_id, reviewer_account_id)
+);
+CREATE INDEX IF NOT EXISTS idx_freight_reviews_reviewee ON public.freight_reviews (reviewee_account_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_freight_reviews_booking ON public.freight_reviews (booking_id);
+
+CREATE TABLE IF NOT EXISTS public.freight_driver_locations (
+  id bigserial PRIMARY KEY,
+  booking_id uuid NOT NULL REFERENCES public.freight_bookings (id) ON DELETE CASCADE,
+  -- Tài khoản nhà xe sở hữu chuyến (carrier của booking tại thời điểm gửi).
+  driver_account_id uuid NOT NULL,
+  -- auth.uid() của người gửi: tài khoản nhà xe hoặc user tài xế liên kết.
+  reporter_user_id uuid NOT NULL,
+  lat double precision NOT NULL CHECK (lat BETWEEN -90 AND 90),
+  lng double precision NOT NULL CHECK (lng BETWEEN -180 AND 180),
+  accuracy_m double precision,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_freight_driver_locations_booking ON public.freight_driver_locations (booking_id, created_at DESC);
+
+-- ----- 10.2 RLS -----
+-- Đánh giá là thông tin tham khảo CÔNG KHAI giữa các tài khoản đã
+-- đăng nhập (như thư mục hồ sơ): mọi tài khoản đã đăng nhập đọc được;
+-- ghi CHỈ qua RPC freight_acct_create_review.
+-- Vị trí là append-only và NHẠY CẢM: chỉ các phía thấy được booking
+-- mới đọc được (helper definer freight_acct_booking_visible — đã gồm
+-- hai phía + tài xế liên kết); không policy UPDATE/DELETE; ghi CHỈ
+-- qua RPC freight_acct_ping_location.
+
+ALTER TABLE public.freight_reviews ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.freight_driver_locations ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS freight_reviews_select ON public.freight_reviews;
+CREATE POLICY freight_reviews_select ON public.freight_reviews
+  FOR SELECT TO authenticated USING (auth.uid() IS NOT NULL);
+DROP POLICY IF EXISTS freight_driver_locations_select ON public.freight_driver_locations;
+CREATE POLICY freight_driver_locations_select ON public.freight_driver_locations
+  FOR SELECT TO authenticated USING (public.freight_acct_booking_visible(booking_id));
+
+GRANT SELECT ON public.freight_reviews, public.freight_driver_locations TO authenticated;
+
+-- ----- 10.3 RPC đánh giá -----
+
+/**
+ * Một phía đánh giá phía còn lại sau khi chuyến COMPLETED.
+ * Mã lỗi: booking_not_found, not_party (không phải hai phía tài
+ * khoản — tài xế liên kết không đánh giá thay nhà xe), cannot_review_self
+ * (tự vận chuyển), booking_not_completed, invalid_stars, review_exists.
+ */
+CREATE OR REPLACE FUNCTION public.freight_acct_create_review(
+  p_booking_id uuid, p_stars int, p_comment text
+)
+RETURNS public.freight_reviews
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid uuid := public.freight_require_uid();
+  v_b public.freight_bookings;
+  v_side text;
+  v_reviewee uuid;
+  v_row public.freight_reviews;
+BEGIN
+  SELECT * INTO v_b FROM public.freight_bookings WHERE id = p_booking_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'booking_not_found';
+  END IF;
+  v_side := public.freight_acct_actor_side(v_b.shipper_account_id, v_b.carrier_account_id);
+  IF v_side IS NULL OR v_side = 'DRIVER' THEN
+    RAISE EXCEPTION 'not_party';
+  END IF;
+  v_reviewee := CASE WHEN v_side = 'SHIPPER' THEN v_b.carrier_account_id ELSE v_b.shipper_account_id END;
+  IF v_reviewee IS NULL THEN
+    RAISE EXCEPTION 'not_party';
+  END IF;
+  IF v_reviewee = v_uid THEN
+    RAISE EXCEPTION 'cannot_review_self';
+  END IF;
+  IF v_b.status <> 'COMPLETED' THEN
+    RAISE EXCEPTION 'booking_not_completed';
+  END IF;
+  IF p_stars IS NULL OR p_stars < 1 OR p_stars > 5 THEN
+    RAISE EXCEPTION 'invalid_stars';
+  END IF;
+  IF EXISTS (
+    SELECT 1 FROM public.freight_reviews r
+    WHERE r.booking_id = v_b.id AND r.reviewer_account_id = v_uid
+  ) THEN
+    RAISE EXCEPTION 'review_exists';
+  END IF;
+  INSERT INTO public.freight_reviews
+    (booking_id, reviewer_account_id, reviewee_account_id, reviewer_side, stars, comment)
+  VALUES
+    (v_b.id, v_uid, v_reviewee, v_side, p_stars, NULLIF(btrim(COALESCE(p_comment, '')), ''))
+  RETURNING * INTO v_row;
+  RETURN v_row;
+END;
+$$;
+
+-- ----- 10.4 RPC ping vị trí (GPS mức 2) -----
+
+/**
+ * Gửi một điểm vị trí cho chuyến đang chạy. Người gửi phải thuộc phía
+ * nhà xe: chính tài khoản carrier của booking, hoặc tài xế liên kết
+ * đang active của carrier đó (actor_side = 'DRIVER'). Tự vận chuyển
+ * (shipper = carrier): chủ tài khoản carrier được gửi.
+ * Mã lỗi: booking_not_found, not_carrier_side, trip_not_running
+ * (chỉ PICKED_UP / IN_TRANSIT), invalid_coords.
+ * Tần suất không chặn cứng phía server — client tự throttle
+ * (xem domain/freight/location.ts: shouldSendPing).
+ */
+CREATE OR REPLACE FUNCTION public.freight_acct_ping_location(
+  p_booking_id uuid, p_lat double precision, p_lng double precision, p_accuracy_m double precision
+)
+RETURNS public.freight_driver_locations
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid uuid := public.freight_require_uid();
+  v_b public.freight_bookings;
+  v_side text;
+  v_row public.freight_driver_locations;
+BEGIN
+  SELECT * INTO v_b FROM public.freight_bookings WHERE id = p_booking_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'booking_not_found';
+  END IF;
+  v_side := public.freight_acct_actor_side(v_b.shipper_account_id, v_b.carrier_account_id);
+  IF NOT (v_uid = v_b.carrier_account_id OR v_side = 'DRIVER') THEN
+    RAISE EXCEPTION 'not_carrier_side';
+  END IF;
+  IF v_b.status NOT IN ('PICKED_UP', 'IN_TRANSIT') THEN
+    RAISE EXCEPTION 'trip_not_running';
+  END IF;
+  IF p_lat IS NULL OR p_lng IS NULL OR p_lat < -90 OR p_lat > 90 OR p_lng < -180 OR p_lng > 180 THEN
+    RAISE EXCEPTION 'invalid_coords';
+  END IF;
+  INSERT INTO public.freight_driver_locations
+    (booking_id, driver_account_id, reporter_user_id, lat, lng, accuracy_m)
+  VALUES
+    (v_b.id, v_b.carrier_account_id, v_uid, p_lat, p_lng, p_accuracy_m)
+  RETURNING * INTO v_row;
+  RETURN v_row;
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.freight_acct_create_review(uuid, int, text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.freight_acct_ping_location(uuid, double precision, double precision, double precision) TO authenticated;
+
 -- Realtime cho các bảng giao dịch (guarded: đã có trong publication thì bỏ qua).
 DO $$
 BEGIN
   ALTER PUBLICATION supabase_realtime ADD TABLE
     public.freight_loads, public.freight_bookings, public.freight_booking_events, public.freight_bids,
-    public.pod_records, public.freight_records;
+    public.pod_records, public.freight_records, public.freight_reviews, public.freight_driver_locations;
 EXCEPTION WHEN OTHERS THEN
   RAISE NOTICE 'Khong them duoc bang freight vao publication supabase_realtime (%). Kiem tra thu cong neu can Realtime.', SQLERRM;
 END;
@@ -2975,9 +3176,10 @@ $$;
 -- =====================================================================
 -- KIỂM CHỨNG SAU KHI ÁP (chạy tay trong SQL Editor):
 --
--- 1) Các bảng/view freight_* đã tồn tại (kỳ vọng 14 bảng + 1 view,
---    gồm freight_bids + freight_bid_history của T2 và pod_records +
---    freight_records của T3):
+-- 1) Các bảng/view freight_* đã tồn tại (kỳ vọng 16 bảng + 1 view,
+--    gồm freight_bids + freight_bid_history của T2, pod_records +
+--    freight_records của T3, freight_reviews +
+--    freight_driver_locations của T4):
 --    SELECT table_name, table_type FROM information_schema.tables
 --    WHERE table_schema = 'public' AND table_name LIKE 'freight%'
 --    ORDER BY table_name;
@@ -3006,6 +3208,14 @@ $$;
 --    WHERE table_schema = 'public' AND table_name = 'freight_bookings'
 --      AND column_name LIKE 'tracking%';
 --    SELECT id, public FROM storage.buckets WHERE id = 'pod-documents';
+--
+-- 3d) T4: hai bảng mới + RPC đánh giá/vị trí:
+--    SELECT table_name FROM information_schema.tables
+--    WHERE table_schema = 'public'
+--      AND table_name IN ('freight_reviews', 'freight_driver_locations');
+--    SELECT proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+--    WHERE n.nspname = 'public'
+--      AND proname IN ('freight_acct_create_review', 'freight_acct_ping_location');
 --
 -- 4) Thử luồng bằng 2 tài khoản test thật (khớp kịch bản nghiệm thu
 --    trong huong-dan-reset-va-cai-lai-freight.md):
@@ -3039,6 +3249,8 @@ $$;
 --     pod_records               -> mục 9 + RLS mục 9 (T3)     [CO]
 --     freight_records           -> mục 9 + RLS mục 9 (T3)     [CO]
 --     bucket 'pod-documents'    -> storage mục 9 (T3)         [CO]
+--     freight_reviews           -> mục 10 + RLS mục 10 (T4)   [CO]
+--     freight_driver_locations  -> mục 10 + RLS mục 10 (T4)   [CO]
 --   RPC client gọi (freightAccount.ts):
 --     freight_acct_upsert_profile, freight_acct_invite_link,
 --     freight_acct_respond_link, freight_acct_create_load,
@@ -3063,6 +3275,8 @@ $$;
 --     freight_public_tracking (trang #/track/<token>, gọi bằng
 --     anon key khi chưa đăng nhập)
 --       -> mục 9, GRANT EXECUTE cho anon + authenticated.   [CO]
+--     freight_acct_create_review, freight_acct_ping_location
+--       -> mục 10 kèm GRANT EXECUTE.                        [DU 2/2]
 --   Client KHÔNG còn tham chiếu: freight_org_profiles,
 --   freight_carrier_profiles, freight_warehouse_profiles,
 --   freight_vehicles, freight_drivers, freight_service_routes,

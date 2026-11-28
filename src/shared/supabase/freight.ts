@@ -73,6 +73,15 @@ const FREIGHT_ERRORS: Record<string, string> = {
   cannot_confirm_own_payment: 'Không tự xác nhận thanh toán do chính mình đánh dấu được — cần phía còn lại xác nhận.',
   payment_already_confirmed: 'Thanh toán đã được hai phía xác nhận xong.',
   tracking_not_found: 'Link theo dõi không tồn tại, đã bị thu hồi hoặc đã hết hạn.',
+  pod_confirm_via_panel: 'Hãy xác nhận POD bằng nút Xác nhận POD trong mục POD của chuyến — xác nhận ở đó mới ghi nhận bằng chứng giao hàng.',
+  // T4 — đánh giá tham khảo + GPS mức 2:
+  booking_not_completed: 'Chỉ đánh giá được sau khi chuyến đã hoàn thành.',
+  review_exists: 'Bạn đã đánh giá chuyến này rồi — mỗi phía chỉ đánh giá một lần cho mỗi chuyến.',
+  invalid_stars: 'Số sao phải từ 1 đến 5.',
+  cannot_review_self: 'Không tự đánh giá chính mình được (chuyến tự vận chuyển).',
+  not_carrier_side: 'Chỉ phía nhà xe / tài xế của chuyến mới chia sẻ vị trí được.',
+  invalid_coords: 'Toạ độ vị trí không hợp lệ.',
+  trip_not_running: 'Chuyến chưa đang chạy (chỉ chia sẻ vị trí được sau khi đã lấy hàng và trước khi giao xong).',
 }
 
 /** Map lỗi RPC (mã cấu trúc trong message) sang tiếng Việt; không rõ thì báo chung. */

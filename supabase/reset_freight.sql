@@ -62,6 +62,13 @@ DECLARE
   r record;
   v_list text := '';
 BEGIN
+  -- NGOẠI LỆ ĐẶT TÊN: bảng pod_records (T3) KHÔNG có tiền tố freight_
+  -- nên vòng lặp theo mẫu tên dưới đây không bắt được — phải xoá TƯỜNG
+  -- MINH. Nếu chỉ drop freight_bookings CASCADE, pod_records chỉ mất
+  -- FK mà vẫn tồn tại cùng dữ liệu cũ, và CREATE TABLE IF NOT EXISTS
+  -- trong file fresh sẽ bỏ qua nó: bảng tồn dư không FK, lệch schema.
+  DROP TABLE IF EXISTS public.pod_records CASCADE;
+  v_list := v_list || 'pod_records, ';
   FOR r IN
     SELECT table_name AS name FROM information_schema.tables
     WHERE table_schema = 'public' AND table_type = 'BASE TABLE'

@@ -130,6 +130,11 @@ const ACTION_LABELS: Partial<Record<BookingStatus, string>> = {
   IN_TRANSIT: 'Bắt đầu giao hàng',
   ARRIVED_DELIVERY: 'Đã đến điểm giao',
   DELIVERED: 'Đã giao hàng',
+  // POD_CONFIRMED cố ý KHÔNG còn là nút hành động generic (xem
+  // bookingActionsFor): xác nhận POD chỉ qua panel POD (RPC
+  // freight_acct_confirm_pod) để bản ghi pod_records được xác nhận
+  // nguyên tử cùng trạng thái. Nhãn giữ lại cho mọi hiển thị trạng thái
+  // khác dùng chung bảng nhãn này trong tương lai.
   POD_CONFIRMED: 'Xác nhận POD',
   COMPLETED: 'Hoàn thành chuyến',
   DISPUTED: 'Gắn cờ tranh chấp',
@@ -164,9 +169,18 @@ export function canCompleteBooking(
   return canTransitionBooking(from, 'COMPLETED', side) && completionBlockReason(podStatus, paymentStatus) === null
 }
 
-/** Các nút hành động UI hiển thị cho một phía ở trạng thái hiện tại. */
+/**
+ * Các nút hành động UI hiển thị cho một phía ở trạng thái hiện tại.
+ * NGOẠI LỆ có chủ đích: chuyển sang POD_CONFIRMED không xuất hiện ở đây
+ * — POD chỉ được xác nhận qua panel POD (RPC freight_acct_confirm_pod)
+ * để trạng thái booking và bản ghi pod_records luôn khớp nhau; nút
+ * generic từng chỉ đổi trạng thái mà không xác nhận bản ghi, khiến
+ * complete_booking chặn bằng pod_not_confirmed và người dùng bị kẹt.
+ * Máy trạng thái (canTransitionBooking) vẫn giữ chuyển đổi này vì
+ * confirm_pod/complete_booking dựa vào nó.
+ */
 export function bookingActionsFor(status: BookingStatus, side: BookingSide): BookingAction[] {
-  return TRANSITIONS.filter((t) => t.from === status && t.sides.includes(side)).map((t) => ({
+  return TRANSITIONS.filter((t) => t.from === status && t.sides.includes(side) && t.to !== 'POD_CONFIRMED').map((t) => ({
     to: t.to,
     label: ACTION_LABELS[t.to] ?? BOOKING_STATUS_LABELS[t.to],
   }))

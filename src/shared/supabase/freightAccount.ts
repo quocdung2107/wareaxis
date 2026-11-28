@@ -843,3 +843,93 @@ export async function confirmPayment(bookingId: string): Promise<FreightRecordRo
 export async function disputeRecord(bookingId: string, note: string): Promise<FreightRecordRow> {
   return rpc<FreightRecordRow>('freight_acct_dispute_record', { p_booking_id: bookingId, p_note: note })
 }
+
+/** Đọc nhiều chuyến theo id (RLS tự lọc: chỉ chuyến tôi là một phía). Dùng để hiện mã chuyến cạnh đánh giá. */
+export async function listBookingsByIds(ids: string[]): Promise<AcctBooking[]> {
+  if (ids.length === 0) return []
+  return query<AcctBooking[]>(() => sb().from('freight_bookings').select('*').in('id', ids))
+}
+
+// ----- T4: đánh giá tham khảo hai phía (freight_reviews) -----
+
+export interface FreightReview {
+  id: string
+  booking_id: string
+  reviewer_account_id: string
+  reviewee_account_id: string
+  reviewer_side: 'SHIPPER' | 'CARRIER'
+  stars: number
+  comment: string | null
+  created_at: string
+}
+
+/**
+ * Đánh giá phía còn lại của chuyến COMPLETED (mỗi phía 1 lần, không
+ * sửa/xoá ở bản này). RPC tự suy phía được đánh giá từ booking.
+ */
+export async function createReview(bookingId: string, stars: number, comment: string | null): Promise<FreightReview> {
+  return rpc<FreightReview>('freight_acct_create_review', { p_booking_id: bookingId, p_stars: stars, p_comment: comment })
+}
+
+/** Đánh giá một tài khoản NHẬN được (hiển thị trên hồ sơ của họ), mới nhất trước. */
+export async function listReviewsForAccount(accountId: string): Promise<FreightReview[]> {
+  return query<FreightReview[]>(() =>
+    sb().from('freight_reviews').select('*').eq('reviewee_account_id', accountId).order('created_at', { ascending: false }).limit(200),
+  )
+}
+
+/** Đánh giá NHẬN được của nhiều tài khoản (tóm tắt sao ở thư mục/kết nối). */
+export async function listReviewsForAccounts(accountIds: string[]): Promise<FreightReview[]> {
+  if (accountIds.length === 0) return []
+  return query<FreightReview[]>(() =>
+    sb().from('freight_reviews').select('*').in('reviewee_account_id', accountIds).order('created_at', { ascending: false }).limit(1000),
+  )
+}
+
+/** Mọi đánh giá gắn với một chuyến (cả hai phía) — khối đánh giá trong thẻ chuyến. */
+export async function listReviewsForBooking(bookingId: string): Promise<FreightReview[]> {
+  return query<FreightReview[]>(() =>
+    sb().from('freight_reviews').select('*').eq('booking_id', bookingId).order('created_at', { ascending: true }),
+  )
+}
+
+// ----- T4: GPS mức 2 (freight_driver_locations) -----
+
+export interface DriverLocation {
+  id: number
+  booking_id: string
+  driver_account_id: string
+  reporter_user_id: string
+  lat: number
+  lng: number
+  accuracy_m: number | null
+  created_at: string
+}
+
+/** Gửi một điểm vị trí (chỉ phía nhà xe/tài xế, chỉ khi chuyến đang chạy — guard trong RPC). */
+export async function pingLocation(
+  bookingId: string,
+  lat: number,
+  lng: number,
+  accuracyM: number | null,
+): Promise<DriverLocation> {
+  return rpc<DriverLocation>('freight_acct_ping_location', {
+    p_booking_id: bookingId,
+    p_lat: lat,
+    p_lng: lng,
+    p_accuracy_m: accuracyM,
+  })
+}
+
+/** Các điểm vị trí của chuyến, mới nhất trước (RLS: chỉ hai phía + tài xế liên kết). */
+export async function listBookingLocations(bookingId: string, limit = 100): Promise<DriverLocation[]> {
+  return query<DriverLocation[]>(() =>
+    sb().from('freight_driver_locations').select('*').eq('booking_id', bookingId).order('created_at', { ascending: false }).limit(limit),
+  )
+}
+
+/** Điểm vị trí mới nhất của chuyến (chưa có thì null). */
+export async function latestBookingLocation(bookingId: string): Promise<DriverLocation | null> {
+  const rows = await listBookingLocations(bookingId, 1)
+  return rows[0] ?? null
+}

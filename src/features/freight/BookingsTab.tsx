@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Button, Card, Field, Notice, inputClass, useLoad } from '../../shared/ui/ui'
 import { FormDialog } from '../../shared/ui/FormDialog'
 import { confirmDialog, promptText } from '../../shared/ui/Dialog'
@@ -10,12 +10,14 @@ import {
   confirmExtraFee,
   confirmPayment,
   confirmPod,
+  createReview,
   createTrackingLink,
   disputeRecord,
   freightAcctErrText,
   getFreightRecord,
   getOrCreateFreightRecord,
   listAccountDirectory,
+  listBookingLocations,
   listBookingsAsCarrierAcct,
   listBookingsAsDriverAcct,
   listBookingsAsShipperAcct,
@@ -24,8 +26,10 @@ import {
   listMyDrivers,
   listMyVehicles,
   listPods,
+  listReviewsForBooking,
   listVehiclesByIds,
   markPaid,
+  pingLocation,
   podPhotoUrls,
   proposeExtraFee,
   rejectPod,
@@ -37,19 +41,33 @@ import {
   uploadPodPhoto,
   type AccountProfile,
   type AcctBooking,
+  type FreightRecordRow,
   type MyDriver,
   type MyVehicle,
+  type PodRecord,
 } from '../../shared/supabase/freightAccount'
 import { getLoadById, listBookingEvents, type BookingEvent, type FreightLoad } from '../../shared/supabase/freight'
 import {
   BOOKING_STATUS_LABELS,
   bookingActionsFor,
+  canCompleteBooking,
+  completionBlockReason,
   type BookingSide,
   type BookingStatus,
+  type CompletionBlock,
 } from '../../domain/freight/booking'
 import { accountActorSide } from '../../domain/freight/account'
 import { POD_STATUS_LABELS, canRespondPod, canSubmitPod, latestPod, validatePodInput } from '../../domain/freight/pod'
 import { PAYMENT_STATUS_LABELS, canConfirmFee, canRemoveFee, computeFinalAmount } from '../../domain/freight/record'
+import { starsText, validateReviewInput } from '../../domain/freight/review'
+import {
+  formatCoords,
+  isTripRunningForLocation,
+  isValidCoords,
+  mapUrl,
+  shouldSendPing,
+  type LatLng,
+} from '../../domain/freight/location'
 import { compressImage } from '../orders/imageUtils'
 import { SelfDeclaredNote, fmtDate, fmtDateTime, fmtMoney, strOrNull, type FreightCtx } from './shared'
 
@@ -61,6 +79,14 @@ const wrap = <T,>(p: Promise<T>): Promise<T> =>
 interface BookingBundle {
   booking: AcctBooking
   load: FreightLoad | null
+}
+
+/** Dữ liệu POD + ghi nhận cước của một chuyến (tải tại BookingCard, panel dùng chung). */
+interface TripDocsData {
+  pods: PodRecord[]
+  record: FreightRecordRow | null
+  latest: PodRecord | null
+  urls: Map<string, string>
 }
 
 export default function BookingsTab({ ctx }: { ctx: FreightCtx }) {
@@ -230,6 +256,39 @@ function BookingCard({
 
   const actions = bookingActionsFor(b.status, side)
   const selfHaul = !!b.shipper_account_id && b.shipper_account_id === b.carrier_account_id
+
+  // POD + ghi nhận cước tải ngay tại thẻ (panel bên dưới dùng chung dữ
+  // liệu này) để gate nút "Hoàn thành chuyến": bị chặn thì disable nút
+  // và hiện lý do tiếng Việt ngay cạnh, thay vì bấm rồi mới nhận lỗi
+  // pod_not_confirmed / record_disputed từ RPC.
+  const [docsKey, setDocsKey] = useState(0)
+  const docs = useLoad(
+    () =>
+      wrap(
+        (async () => {
+          const pods = await listPods(b.id)
+          const record = await getFreightRecord(b.id).catch(() => null)
+          const latest = latestPod(pods)
+          const urls = latest ? await podPhotoUrls(latest.photos).catch(() => new Map<string, string>()) : new Map<string, string>()
+          return { pods, record, latest, urls }
+        })(),
+      ),
+    [b.id, docsKey],
+  )
+  const refreshDocs = () => {
+    setDocsKey((k) => k + 1)
+    onChanged()
+  }
+  const completeBlock: CompletionBlock | null = docs.data
+    ? completionBlockReason(docs.data.latest?.status ?? null, docs.data.record?.payment_status ?? null)
+    : null
+  const canComplete =
+    !!docs.data &&
+    canCompleteBooking(b.status, side, docs.data.latest?.status ?? null, docs.data.record?.payment_status ?? null)
+  const COMPLETE_BLOCK_TEXT: Record<CompletionBlock, string> = {
+    pod_not_confirmed: 'Cần xác nhận POD trong mục POD bên dưới trước khi hoàn thành.',
+    record_disputed: 'Ghi nhận cước đang tranh chấp — hai bên cần chốt lại trước khi hoàn thành.',
+  }
   // Gán xe/tài xế CỦA TÔI: chỉ phía nhà xe (tài khoản carrier là tôi,
   // gồm cả tự vận chuyển) — phía tài xế liên kết không gán thay được.
   const canAssignVD = (b.status === 'BOOKED' || b.status === 'ARRIVED_PICKUP') && (side === 'CARRIER' || selfHaul)
@@ -348,11 +407,22 @@ function BookingCard({
             </Field>
           </div>
           {actions.map((a) => (
-            <Button key={a.to} kind={a.to === 'CANCELLED' || a.to === 'DECLINED' ? 'danger' : 'primary'} onClick={() => act(a.to)} disabled={busy}>
+            <Button
+              key={a.to}
+              kind={a.to === 'CANCELLED' || a.to === 'DECLINED' ? 'danger' : 'primary'}
+              onClick={() => act(a.to)}
+              disabled={busy || (a.to === 'COMPLETED' && !canComplete)}
+            >
               {a.label}
             </Button>
           ))}
         </div>
+      )}
+      {actions.some((a) => a.to === 'COMPLETED') && completeBlock && (
+        <p className="text-amber-700">{COMPLETE_BLOCK_TEXT[completeBlock]}</p>
+      )}
+      {actions.some((a) => a.to === 'COMPLETED') && !completeBlock && !docs.data && (
+        <p className="text-slate-500">Đang kiểm tra POD / ghi nhận cước trước khi cho hoàn thành…</p>
       )}
       {b.status === 'PENDING_CONFIRM' && side === 'SHIPPER' && (
         <p className="text-slate-500">Đang chờ nhà xe xác nhận. Muốn rút chỉ định: huỷ tải ở tab “Tìm xe / Tải”.</p>
@@ -377,7 +447,14 @@ function BookingCard({
       <Button kind="secondary" onClick={() => setShowDocs((s) => !s)}>
         {showDocs ? 'Ẩn POD, cước & link theo dõi' : 'POD, cước & link theo dõi'}
       </Button>
-      {showDocs && <TripDocsPanel ctx={ctx} booking={b} side={side} selfHaul={selfHaul} onChanged={onChanged} />}
+      {showDocs && (
+        <TripDocsPanel ctx={ctx} booking={b} side={side} selfHaul={selfHaul} docs={docs} onDocsChanged={refreshDocs} />
+      )}
+
+      <TripLocationPanel booking={b} side={side} selfHaul={selfHaul} />
+      {b.status === 'COMPLETED' && (side === 'SHIPPER' || side === 'CARRIER') && (
+        <BookingReviewBlock ctx={ctx} booking={b} counterpartyName={counterpartyName} />
+      )}
     </div>
   )
 }
@@ -449,43 +526,31 @@ function TripDocsPanel({
   booking,
   side,
   selfHaul,
-  onChanged,
+  docs,
+  onDocsChanged,
 }: {
   ctx: FreightCtx
   booking: AcctBooking
   side: BookingSide
   selfHaul: boolean
-  onChanged: () => void
+  /** POD + cước do BookingCard tải (dùng chung với gate nút Hoàn thành). */
+  docs: { data?: TripDocsData; error?: string; loading: boolean }
+  onDocsChanged: () => void
 }) {
   const b = booking
-  const [reloadKey, setReloadKey] = useState(0)
   const [err, setErr] = useState('')
   const [busy, setBusy] = useState(false)
   const [podOpen, setPodOpen] = useState(false)
   const [feeLabel, setFeeLabel] = useState('')
   const [feeAmount, setFeeAmount] = useState('')
   const [copied, setCopied] = useState(false)
-  const docs = useLoad(
-    () =>
-      wrap(
-        (async () => {
-          const pods = await listPods(b.id)
-          const record = await getFreightRecord(b.id).catch(() => null)
-          const latest = latestPod(pods)
-          const urls = latest ? await podPhotoUrls(latest.photos).catch(() => new Map<string, string>()) : new Map<string, string>()
-          return { pods, record, latest, urls }
-        })(),
-      ),
-    [b.id, reloadKey],
-  )
 
-  async function run(fn: () => Promise<unknown>, alsoParent: boolean) {
+  async function run(fn: () => Promise<unknown>) {
     setBusy(true)
     setErr('')
     try {
       await fn()
-      setReloadKey((k) => k + 1)
-      if (alsoParent) onChanged()
+      onDocsChanged()
     } catch (e) {
       setErr(freightAcctErrText(e))
     } finally {
@@ -501,7 +566,7 @@ function TripDocsPanel({
 
   async function doConfirmPod() {
     if (!(await confirmDialog('Xác nhận POD này? Chuyến sẽ sang trạng thái "Đã xác nhận POD" và có thể hoàn thành.', { okText: 'Xác nhận POD' }))) return
-    void run(() => confirmPod(b.id), true)
+    void run(() => confirmPod(b.id))
   }
 
   async function doRejectPod() {
@@ -511,7 +576,7 @@ function TripDocsPanel({
       setErr('Phản hồi POD bắt buộc ghi lý do.')
       return
     }
-    void run(() => rejectPod(b.id, note.trim()), true)
+    void run(() => rejectPod(b.id, note.trim()))
   }
 
   async function doDisputeRecord() {
@@ -521,7 +586,7 @@ function TripDocsPanel({
       setErr('Gắn cờ tranh chấp cước bắt buộc ghi lý do.')
       return
     }
-    void run(() => disputeRecord(b.id, note.trim()), false)
+    void run(() => disputeRecord(b.id, note.trim()))
   }
 
   async function copyLink() {
@@ -555,11 +620,11 @@ function TripDocsPanel({
               <Button
                 kind="secondary"
                 disabled={busy}
-                onClick={() => void run(() => createTrackingLink(b.id), true)}
+                onClick={() => void run(() => createTrackingLink(b.id))}
               >
                 Tạo lại link (link cũ hết hiệu lực)
               </Button>
-              <Button kind="danger" disabled={busy} onClick={() => void run(() => revokeTrackingLink(b.id), true)}>
+              <Button kind="danger" disabled={busy} onClick={() => void run(() => revokeTrackingLink(b.id))}>
                 Thu hồi link
               </Button>
             </div>
@@ -567,7 +632,7 @@ function TripDocsPanel({
         ) : (
           <div className="flex flex-wrap items-center gap-2">
             <p className="text-slate-600">Chưa có link — tạo link để gửi khách nhận theo dõi chuyến (hạn 30 ngày).</p>
-            <Button kind="secondary" disabled={busy} onClick={() => void run(() => createTrackingLink(b.id), true)}>
+            <Button kind="secondary" disabled={busy} onClick={() => void run(() => createTrackingLink(b.id))}>
               Tạo link theo dõi
             </Button>
           </div>
@@ -624,8 +689,7 @@ function TripDocsPanel({
             onClose={() => setPodOpen(false)}
             onSaved={() => {
               setPodOpen(false)
-              setReloadKey((k) => k + 1)
-              onChanged()
+              onDocsChanged()
             }}
           />
         )}
@@ -640,7 +704,7 @@ function TripDocsPanel({
           ngoài app.
         </p>
         {docs.data && !record && (
-          <Button kind="secondary" disabled={busy} onClick={() => void run(() => getOrCreateFreightRecord(b.id), false)}>
+          <Button kind="secondary" disabled={busy} onClick={() => void run(() => getOrCreateFreightRecord(b.id))}>
             Mở ghi nhận cước
           </Button>
         )}
@@ -661,12 +725,12 @@ function TripDocsPanel({
                   {f.confirmed_by ? `đã xác nhận bởi ${f.confirmed_by === ctx.me ? 'tôi' : 'đối tác'}` : 'chờ xác nhận'}
                 </span>
                 {canConfirmFee(f, ctx.me) && (
-                  <Button kind="secondary" disabled={busy} onClick={() => void run(() => confirmExtraFee(b.id, i), false)}>
+                  <Button kind="secondary" disabled={busy} onClick={() => void run(() => confirmExtraFee(b.id, i))}>
                     Xác nhận khoản này
                   </Button>
                 )}
                 {canRemoveFee(f, ctx.me) && (
-                  <Button kind="secondary" disabled={busy} onClick={() => void run(() => removeExtraFee(b.id, i), false)}>
+                  <Button kind="secondary" disabled={busy} onClick={() => void run(() => removeExtraFee(b.id, i))}>
                     Rút khoản này
                   </Button>
                 )}
@@ -695,7 +759,7 @@ function TripDocsPanel({
                     await proposeExtraFee(b.id, feeLabel.trim(), Number(feeAmount))
                     setFeeLabel('')
                     setFeeAmount('')
-                  }, false)
+                  })
                 }
               >
                 Đề xuất phụ phí
@@ -717,12 +781,12 @@ function TripDocsPanel({
             )}
             <div className="flex flex-wrap gap-2">
               {!(record.payment_status === 'PAID_OUTSIDE' && record.confirmed_by) && (
-                <Button kind="secondary" disabled={busy} onClick={() => void run(() => markPaid(b.id), false)}>
+                <Button kind="secondary" disabled={busy} onClick={() => void run(() => markPaid(b.id))}>
                   {record.payment_status === 'DISPUTED_BY_SIDE' ? 'Đánh dấu lại: đã thanh toán ngoài app' : 'Đánh dấu đã thanh toán ngoài app'}
                 </Button>
               )}
               {record.marked_paid_by && record.marked_paid_by !== ctx.me && !record.confirmed_by && (
-                <Button disabled={busy} onClick={() => void run(() => confirmPayment(b.id), false)}>
+                <Button disabled={busy} onClick={() => void run(() => confirmPayment(b.id))}>
                   Xác nhận đã thanh toán
                 </Button>
               )}
@@ -807,6 +871,293 @@ function PodSubmitDialog({
       <p className="text-slate-500">
         Nộp POD sẽ chuyển chuyến sang trạng thái “Đã giao hàng” và chờ chủ hàng xác nhận. Ảnh chỉ hai phía của
         chuyến xem được.
+      </p>
+    </FormDialog>
+  )
+}
+
+// ----- T4: GPS mức 2 — vị trí tài xế trong chuyến -----
+
+/**
+ * Vị trí chuyến: phía nhà xe/tài xế chủ động BẬT chia sẻ (geolocation
+ * watch, throttle phía client theo domain location.ts), cả hai phía
+ * xem điểm mới nhất + các mốc gần nhất. Tắt/chuyến hết chạy là dừng
+ * ngay. Chỉ hiển thị khi chuyến đang chạy hoặc đã có điểm vị trí.
+ */
+function TripLocationPanel({
+  booking,
+  side,
+  selfHaul,
+}: {
+  booking: AcctBooking
+  side: BookingSide
+  selfHaul: boolean
+}) {
+  const b = booking
+  const running = isTripRunningForLocation(b.status)
+  const canShare = side === 'CARRIER' || side === 'DRIVER' || selfHaul
+  const [reloadKey, setReloadKey] = useState(0)
+  const locs = useLoad(() => wrap(listBookingLocations(b.id, 100)), [b.id, reloadKey])
+  const [sharing, setSharing] = useState(false)
+  const [shareErr, setShareErr] = useState('')
+  const [shareNote, setShareNote] = useState('')
+  const watchRef = useRef<number | null>(null)
+  const lastSentRef = useRef<{ at: number; pos: LatLng } | null>(null)
+  const sharingRef = useRef(false)
+
+  function stopShare(note?: string) {
+    if (watchRef.current !== null && 'geolocation' in navigator) navigator.geolocation.clearWatch(watchRef.current)
+    watchRef.current = null
+    sharingRef.current = false
+    setSharing(false)
+    if (note) setShareNote(note)
+  }
+
+  // Chuyến không còn đang chạy -> tự dừng chia sẻ.
+  useEffect(() => {
+    if (sharingRef.current && !running) stopShare('Chuyến không còn đang chạy — đã tự dừng chia sẻ vị trí.')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [running])
+  // Rời thẻ -> dừng watch.
+  useEffect(
+    () => () => {
+      if (watchRef.current !== null && 'geolocation' in navigator) navigator.geolocation.clearWatch(watchRef.current)
+    },
+    [],
+  )
+
+  function startShare() {
+    setShareErr('')
+    setShareNote('')
+    if (!('geolocation' in navigator)) {
+      setShareErr('Thiết bị / trình duyệt này không hỗ trợ định vị.')
+      return
+    }
+    lastSentRef.current = null
+    sharingRef.current = true
+    setSharing(true)
+    watchRef.current = navigator.geolocation.watchPosition(
+      (pos) => {
+        const next: LatLng = { lat: pos.coords.latitude, lng: pos.coords.longitude }
+        if (!isValidCoords(next)) return
+        const last = lastSentRef.current
+        if (!shouldSendPing(last?.at ?? null, last?.pos ?? null, Date.now(), next)) return
+        void pingLocation(b.id, next.lat, next.lng, pos.coords.accuracy ?? null)
+          .then(() => {
+            lastSentRef.current = { at: Date.now(), pos: next }
+            setReloadKey((k) => k + 1)
+          })
+          .catch((e) => {
+            stopShare()
+            setShareErr(freightAcctErrText(e))
+          })
+      },
+      (err) => {
+        stopShare()
+        setShareErr(
+          err.code === err.PERMISSION_DENIED
+            ? 'Bạn đã từ chối quyền truy cập vị trí — hãy bật quyền vị trí cho trình duyệt rồi thử lại.'
+            : 'Không lấy được vị trí từ thiết bị. Kiểm tra GPS / kết nối rồi thử lại.',
+        )
+      },
+      { enableHighAccuracy: true, maximumAge: 10_000 },
+    )
+  }
+
+  const locations = locs.data ?? []
+  const latest = locations[0] ?? null
+  if (!running && locations.length === 0) return null
+
+  return (
+    <div className="space-y-2 rounded-lg bg-slate-50 p-3">
+      <h4 className="font-semibold">Vị trí chuyến (GPS)</h4>
+      {locs.error && <Notice kind="error">{locs.error}</Notice>}
+      {canShare && running && (
+        <div className="flex flex-wrap items-center gap-2">
+          {!sharing ? (
+            <Button onClick={startShare}>Bật chia sẻ vị trí của tôi</Button>
+          ) : (
+            <>
+              <span className="flex items-center gap-1.5 font-medium text-emerald-700">
+                <span className="inline-block h-2 w-2 rounded-full bg-emerald-500" />
+                Đang chia sẻ vị trí
+              </span>
+              <Button kind="secondary" onClick={() => stopShare('Đã tắt chia sẻ vị trí.')}>
+                Tắt chia sẻ
+              </Button>
+            </>
+          )}
+          <span className="text-slate-500">Chỉ chủ hàng của chuyến này xem được vị trí của bạn.</span>
+        </div>
+      )}
+      {canShare && !running && locations.length > 0 && (
+        <p className="text-slate-500">Chuyến không còn đang chạy — chia sẻ vị trí đã đóng; các điểm dưới đây là lịch sử.</p>
+      )}
+      {shareErr && <Notice kind="error">{shareErr}</Notice>}
+      {shareNote && <p className="text-slate-500">{shareNote}</p>}
+      {latest ? (
+        <p className="text-slate-600">
+          Vị trí mới nhất: <span className="font-medium text-slate-800">{formatCoords(latest)}</span> ·{' '}
+          {fmtDateTime(latest.created_at)}
+          {latest.accuracy_m != null ? ` · độ chính xác ±${Math.round(latest.accuracy_m)} m` : ''} ·{' '}
+          <a className="underline" href={mapUrl(latest)} target="_blank" rel="noreferrer">
+            Xem trên bản đồ
+          </a>{' '}
+          <Button kind="secondary" onClick={() => setReloadKey((k) => k + 1)}>
+            Làm mới
+          </Button>
+        </p>
+      ) : (
+        <p className="text-slate-500">
+          Chưa có điểm vị trí nào — khi nhà xe / tài xế bật chia sẻ, vị trí sẽ hiện ở đây.
+        </p>
+      )}
+      {locations.length > 1 && (
+        <div className="space-y-0.5">
+          {locations.slice(1, 21).map((l) => (
+            <p key={l.id} className="text-slate-500">
+              {fmtDateTime(l.created_at)} · {formatCoords(l)} ·{' '}
+              <a className="underline" href={mapUrl(l)} target="_blank" rel="noreferrer">
+                bản đồ
+              </a>
+            </p>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ----- T4: đánh giá tham khảo hai phía -----
+
+/** Khối đánh giá trong thẻ chuyến COMPLETED: đánh giá của tôi + đánh giá đối tác về tôi. */
+function BookingReviewBlock({
+  ctx,
+  booking,
+  counterpartyName,
+}: {
+  ctx: FreightCtx
+  booking: AcctBooking
+  counterpartyName: string
+}) {
+  const [reloadKey, setReloadKey] = useState(0)
+  const [open, setOpen] = useState(false)
+  const reviews = useLoad(() => wrap(listReviewsForBooking(booking.id)), [booking.id, reloadKey])
+  const mine = reviews.data?.find((r) => r.reviewer_account_id === ctx.me) ?? null
+  const theirs = reviews.data?.find((r) => r.reviewee_account_id === ctx.me) ?? null
+
+  return (
+    <div className="space-y-1 rounded-lg bg-slate-50 p-3">
+      <h4 className="font-semibold">Đánh giá đối tác (tham khảo)</h4>
+      {reviews.error && <Notice kind="error">{reviews.error}</Notice>}
+      {!reviews.data && !reviews.error && <p className="text-slate-500">Đang tải đánh giá…</p>}
+      {reviews.data &&
+        (mine ? (
+          <p className="text-slate-600">
+            Đánh giá của bạn về {counterpartyName}: <span className="text-amber-500">{starsText(mine.stars)}</span>
+            {mine.comment ? ` — “${mine.comment}”` : ''}
+          </p>
+        ) : (
+          <div className="flex flex-wrap items-center gap-2">
+            <p className="text-slate-600">Bạn chưa đánh giá {counterpartyName} cho chuyến này.</p>
+            <Button kind="secondary" onClick={() => setOpen(true)}>
+              Đánh giá đối tác
+            </Button>
+          </div>
+        ))}
+      {theirs && (
+        <p className="text-slate-600">
+          {counterpartyName} đánh giá bạn: <span className="text-amber-500">{starsText(theirs.stars)}</span>
+          {theirs.comment ? ` — “${theirs.comment}”` : ''}
+        </p>
+      )}
+      <p className="text-slate-500">
+        Đánh giá chỉ để tham khảo trên hồ sơ đối tác — mỗi phía đánh giá một lần cho mỗi chuyến, không sửa được
+        sau khi gửi.
+      </p>
+      {open && (
+        <ReviewDialog
+          booking={booking}
+          counterpartyName={counterpartyName}
+          onClose={() => setOpen(false)}
+          onSaved={() => {
+            setOpen(false)
+            setReloadKey((k) => k + 1)
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+function ReviewDialog({
+  booking,
+  counterpartyName,
+  onClose,
+  onSaved,
+}: {
+  booking: AcctBooking
+  counterpartyName: string
+  onClose: () => void
+  onSaved: () => void
+}) {
+  const [stars, setStars] = useState(5)
+  const [comment, setComment] = useState('')
+  const [err, setErr] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  async function submit() {
+    const errs = validateReviewInput({ stars })
+    if (errs.length > 0) {
+      setErr(errs[0])
+      return
+    }
+    setBusy(true)
+    setErr('')
+    try {
+      await createReview(booking.id, stars, strOrNull(comment))
+      onSaved()
+    } catch (e) {
+      setErr(freightAcctErrText(e))
+      setBusy(false)
+    }
+  }
+
+  return (
+    <FormDialog
+      title={`Đánh giá ${counterpartyName} — chuyến ${booking.code}`}
+      onClose={onClose}
+      onSubmit={submit}
+      submitText="Gửi đánh giá"
+      busy={busy}
+      error={err}
+    >
+      <Field label="Số sao">
+        <div className="flex gap-1">
+          {[1, 2, 3, 4, 5].map((n) => (
+            <button
+              key={n}
+              type="button"
+              aria-label={`${n} sao`}
+              className={`text-3xl leading-none ${n <= stars ? 'text-amber-500' : 'text-slate-300'}`}
+              onClick={() => setStars(n)}
+            >
+              ★
+            </button>
+          ))}
+        </div>
+      </Field>
+      <Field label="Nhận xét (không bắt buộc)">
+        <input
+          className={inputClass}
+          value={comment}
+          onChange={(e) => setComment(e.target.value)}
+          placeholder="Ví dụ: giao đúng hẹn, hàng nguyên vẹn…"
+        />
+      </Field>
+      <p className="text-slate-500">
+        Đánh giá hiển thị trên hồ sơ của đối tác để các tài khoản đã đăng nhập tham khảo. Không sửa / xoá được
+        sau khi gửi.
       </p>
     </FormDialog>
   )

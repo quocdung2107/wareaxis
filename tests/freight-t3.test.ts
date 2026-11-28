@@ -16,7 +16,7 @@ import {
   recordBlocksCompletion,
   type ExtraFee,
 } from '../src/domain/freight/record.ts'
-import { canCompleteBooking, completionBlockReason } from '../src/domain/freight/booking.ts'
+import { bookingActionsFor, canCompleteBooking, completionBlockReason } from '../src/domain/freight/booking.ts'
 
 const fee = (over: Partial<ExtraFee>): ExtraFee => ({
   label: 'Chờ hàng',
@@ -94,6 +94,27 @@ describe('Ghi nhận cước — phụ phí hai phía xác nhận', () => {
     assert.equal(recordBlocksCompletion('DISPUTED_BY_SIDE'), true)
     assert.equal(recordBlocksCompletion('PAID_OUTSIDE'), false)
     assert.equal(recordBlocksCompletion(null), false)
+  })
+})
+
+describe('Nút hành động generic — POD_CONFIRMED chỉ qua panel POD (bản sửa luồng T4)', () => {
+  it('DELIVERED phía chủ hàng: không còn nút Xác nhận POD generic, vẫn còn Hoàn thành + Tranh chấp', () => {
+    const tos = bookingActionsFor('DELIVERED', 'SHIPPER').map((a) => a.to)
+    assert.ok(!tos.includes('POD_CONFIRMED'))
+    assert.ok(tos.includes('COMPLETED'))
+    assert.ok(tos.includes('DISPUTED'))
+  })
+
+  it('POD_CONFIRMED phía chủ hàng: vẫn hoàn thành được', () => {
+    const tos = bookingActionsFor('POD_CONFIRMED', 'SHIPPER').map((a) => a.to)
+    assert.ok(tos.includes('COMPLETED'))
+    assert.ok(!tos.includes('POD_CONFIRMED'))
+  })
+
+  it('DISPUTED phía chủ hàng: không nút POD_CONFIRMED generic (xác nhận lại qua panel POD)', () => {
+    const tos = bookingActionsFor('DISPUTED', 'SHIPPER').map((a) => a.to)
+    assert.ok(!tos.includes('POD_CONFIRMED'))
+    assert.ok(tos.includes('COMPLETED'))
   })
 })
 

@@ -5,11 +5,14 @@ import {
   inviteAccountLink,
   listAccountDirectory,
   listMyAccountLinks,
+  listReviewsForAccounts,
   respondAccountLink,
   type AccountProfile,
+  type FreightReview,
 } from '../../shared/supabase/freightAccount'
 import { linkRelationWith } from '../../domain/freight/account'
-import { SelfDeclaredNote, type FreightCtx } from './shared'
+import { formatRatingSummary, starsText } from '../../domain/freight/review'
+import { SelfDeclaredNote, fmtDateTime, type FreightCtx } from './shared'
 
 const wrap = <T,>(p: Promise<T>): Promise<T> =>
   p.catch((e) => {
@@ -27,21 +30,53 @@ export default function LinksTab({ ctx }: { ctx: FreightCtx }) {
   const [err, setErr] = useState('')
   const [msg, setMsg] = useState('')
   const [busyId, setBusyId] = useState('')
+  const [expandedId, setExpandedId] = useState<string | null>(null)
   const data = useLoad(
     () =>
       wrap(
-        Promise.all([
-          listMyAccountLinks(ctx.me),
-          listAccountDirectory(),
-        ]),
+        (async () => {
+          const [links, directory] = await Promise.all([listMyAccountLinks(ctx.me), listAccountDirectory()])
+          // Đánh giá các đối tác NHẬN được (tham khảo) — lỗi đọc thì bỏ qua, thư mục vẫn dùng được.
+          const reviews = await listReviewsForAccounts(directory.map((p) => p.account_id)).catch(
+            () => [] as FreightReview[],
+          )
+          return { links, directory, reviews }
+        })(),
       ),
     [ctx.me],
   )
   if (data.error) return <Notice kind="error">{data.error}</Notice>
   if (!data.data) return <p className="text-slate-600">Đang tải kết nối…</p>
-  const [links, directory] = data.data
+  const { links, directory, reviews } = data.data
   const nameOf = (id: string) => directory.find((p) => p.account_id === id)?.display_name ?? id.slice(0, 8)
   const profileOf = (id: string) => directory.find((p) => p.account_id === id)
+  const reviewsOf = (id: string) => reviews.filter((r) => r.reviewee_account_id === id)
+
+  /** Tóm tắt sao + nút xem danh sách đánh giá của một đối tác (thuần tham khảo). */
+  const ratingBlock = (p: AccountProfile) => {
+    const rs = reviewsOf(p.account_id)
+    return (
+      <>
+        <span className="text-slate-600">Đánh giá: {formatRatingSummary(rs)}</span>
+        {rs.length > 0 && (
+          <Button kind="secondary" onClick={() => setExpandedId((cur) => (cur === p.account_id ? null : p.account_id))}>
+            {expandedId === p.account_id ? 'Ẩn đánh giá' : 'Xem đánh giá'}
+          </Button>
+        )}
+        {expandedId === p.account_id && (
+          <div className="w-full space-y-1">
+            {rs.map((r) => (
+              <p key={r.id} className="text-slate-600">
+                <span className="text-amber-500">{starsText(r.stars)}</span> · {nameOf(r.reviewer_account_id)} ·{' '}
+                {fmtDateTime(r.created_at)}
+                {r.comment ? ` — “${r.comment}”` : ''}
+              </p>
+            ))}
+          </div>
+        )}
+      </>
+    )
+  }
 
   const accepted = links.filter((l) => l.status === 'ACCEPTED')
   const incoming = links.filter((l) => l.status === 'PENDING' && l.addressee_account_id === ctx.me)
@@ -103,6 +138,7 @@ export default function LinksTab({ ctx }: { ctx: FreightCtx }) {
                 {p.province ? ` · ${p.province}` : ''}
                 {p.contact_phone ? ` · ${p.contact_phone}` : ''}
               </span>
+              {ratingBlock(p)}
               <span className="ml-auto">
                 {rel === 'ACCEPTED' && <span className="font-medium text-emerald-700">Đã kết nối</span>}
                 {rel === 'PENDING_OUT' && <span className="text-slate-500">Đang chờ phía kia xác nhận…</span>}
@@ -139,6 +175,7 @@ export default function LinksTab({ ctx }: { ctx: FreightCtx }) {
         {accepted.length === 0 && <p className="text-slate-600">Chưa kết nối với tài khoản nào.</p>}
         {accepted.map((l) => {
           const other = l.requester_account_id === ctx.me ? l.addressee_account_id : l.requester_account_id
+          const prof = profileOf(other)
           return (
             <div key={l.id} className="flex flex-wrap items-center gap-2 border-b border-slate-100 pb-2">
               <span className="font-medium">{nameOf(other)}</span>
@@ -146,6 +183,7 @@ export default function LinksTab({ ctx }: { ctx: FreightCtx }) {
                 {profileOf(other)?.contact_phone ?? ''}
                 {l.source === 'PAST_DEAL' ? ' · Đã từng chạy chuyến cùng nhau' : ''}
               </span>
+              {prof && ratingBlock(prof)}
               <span className="ml-auto">
                 <Button
                   kind="secondary"
