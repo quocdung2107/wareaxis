@@ -215,14 +215,16 @@ tên **Tìm xe & chuyến** (Kho → Hệ thống), kèm trang **Điều khoản
 Đã có trong code:
 
 - Migration gộp bản sạch `supabase/migrations/20261128020000_freight_account_model_fresh.sql`:
-  toàn bộ schema freight ở trạng thái cuối của mô hình tài khoản — 12 bảng `freight_*`
+  toàn bộ schema freight ở trạng thái cuối của mô hình tài khoản — 14 bảng `freight_*`
   (`freight_account_profiles`, `freight_my_warehouses/vehicles/drivers/routes`,
   `freight_account_links`, `freight_loads`, `freight_bookings`,
-  `freight_booking_events`, `freight_load_groups`, và từ R2: `freight_bids`,
-  `freight_bid_history`), view `freight_loads_discover` (có cột `open_for_bids`),
-  RLS theo tài khoản và chỉ bộ RPC `freight_acct_*` (12 RPC của R1 + 6 RPC chào giá
-  của R2). Chỉ tạo đối tượng `freight_*`; trạng thái chuyến ánh xạ một chiều sang 6
-  trạng thái đơn cũ qua lớp đồng bộ bọc lỗi (`freight_sync_order`).
+  `freight_booking_events`, `freight_load_groups`, từ R2: `freight_bids`,
+  `freight_bid_history`, từ T3: `pod_records`, `freight_records`), view
+  `freight_loads_discover` (có cột `open_for_bids`), RLS theo tài khoản và chỉ bộ RPC
+  `freight_acct_*` (12 RPC của R1 + 6 RPC chào giá của R2 + 13 RPC của T3, cộng RPC
+  công khai `freight_public_tracking`). Chỉ tạo đối tượng `freight_*` (ngoại lệ duy
+  nhất: bucket storage `pod-documents` cho ảnh POD); trạng thái chuyến ánh xạ một
+  chiều sang 6 trạng thái đơn cũ qua lớp đồng bộ bọc lỗi (`freight_sync_order`).
 - **R2 — T2 chào giá** (đã có trong file fresh): nhà xe đặt giá vào tải đang mở
   (`freight_loads.open_for_bids` — DIRECT mặc định tắt, NETWORK/PUBLIC mặc định mở);
   mỗi (tải, tài khoản) tối đa một bid đang hiệu lực, sửa giá cập nhật tại chỗ + ghi
@@ -233,15 +235,30 @@ tên **Tìm xe & chuyến** (Kho → Hệ thống), kèm trang **Điều khoản
   `freight_acct_expire_stale()` quét cơ hội; chủ tải **không** tự đặt bid cho tải
   của mình (tự vận chuyển đi đường chỉ định trực tiếp). Máy trạng thái tải không
   thêm trạng thái BIDDING. Hướng dẫn: `wms-nang-cap/huong-dan-r2-chao-gia.md`.
+- **T3 — POD + link tracking công khai + ghi nhận cước** (đã có trong file fresh):
+  nhà xe nộp POD (ít nhất 1 ảnh vào bucket `pod-documents` + tên người nhận) ở mốc
+  giao → chuyến `DELIVERED`; chủ hàng xác nhận (`POD_CONFIRMED`) hoặc phản hồi
+  (`DISPUTED`, nhà xe nộp lại). Hoàn thành chuyến đi qua cổng riêng
+  `freight_acct_complete_booking` — chuyến đã có POD thì POD phải `CONFIRMED`,
+  cước đang tranh chấp thì chưa đóng được; chuyến chưa dùng POD giữ đường T1.
+  Link tracking `#/track/<token>` mở được khi **chưa đăng nhập** (token ngẫu nhiên,
+  hạn 30 ngày, tái tạo/thu hồi được; RPC công khai chỉ trả mã chuyến, trạng thái,
+  tỉnh đi/đến và mốc sự kiện — không giá/SĐT/địa chỉ). `freight_records` ghi nhận
+  cước: giá chốt snapshot, phụ phí một phía đề xuất — phía còn lại xác nhận mới vào
+  tổng, đánh dấu đã thanh toán ngoài app hai phía xác nhận; thẻ chuyến hiển thị đủ
+  biển số/loại xe/tải trọng, tên + SĐT tài xế và SĐT đối tác cho cả hai phía.
+  Hướng dẫn: `wms-nang-cap/huong-dan-t3-pod-tracking-cuoc.md`.
 - Domain thuần `src/domain/freight/` (máy trạng thái Load/Booking giữ nguyên từ T1,
   ánh xạ sang đơn cũ, validate mềm hồ sơ tự khai, logic tài khoản ở `account.ts`,
-  logic chào giá ở `bid.ts`) + test `tests/freight.test.ts`,
-  `tests/freight-account.test.ts`, `tests/freight-bid.test.ts`.
+  logic chào giá ở `bid.ts`, logic POD ở `pod.ts`, logic cước ở `record.ts`) + test
+  `tests/freight.test.ts`, `tests/freight-account.test.ts`, `tests/freight-bid.test.ts`,
+  `tests/freight-t3.test.ts`.
 - API client `src/shared/supabase/freightAccount.ts` (file `freight.ts` chỉ còn phần
-  nền dùng chung + đọc groups/orders_view tối thiểu); UI bằng **dialog Thêm/Sửa**
-  (component `FormDialog` dùng chung): tab Đăng ký của tôi / Tìm xe & Tải (gồm khối
-  “Đang mở chào giá” + “Chào giá của tôi”, dialog Xem chào giá phía chủ tải) /
-  Chuyến của tôi / Kết nối.
+  nền dùng chung + đọc groups/orders_view tối thiểu + tra cứu tracking công khai);
+  UI bằng **dialog Thêm/Sửa** (component `FormDialog` dùng chung): tab Đăng ký của
+  tôi / Tìm xe & Tải (gồm khối “Đang mở chào giá” + “Chào giá của tôi”, dialog Xem
+  chào giá phía chủ tải) / Chuyến của tôi (gồm panel “POD, cước & link theo dõi”
+  trong từng thẻ chuyến) / Kết nối; trang công khai `#/track/<token>` cho khách nhận.
 
 ### Quy trình phát triển freight: RESET — CÀI MỚI (không di trú)
 

@@ -1,3 +1,6 @@
+import type { PodStatus } from './pod.ts'
+import type { PaymentStatus } from './record.ts'
+
 // Chuyến đã chốt (Booking) — logic thuần, không DB.
 // Nguồn thiết kế: Bản A mục 2.2.9 + 2.6. Máy trạng thái của tài liệu bắt đầu
 // ở BOOKED; T1 có thêm hai trạng thái tiền tố do luồng chỉ định trực tiếp:
@@ -9,6 +12,9 @@
 // DELIVERED -> COMPLETED là đường T1 (chủ hàng xác nhận hoàn thành khi chưa
 // dùng POD); POD_CONFIRMED thuộc T3 nhưng đã có trong máy để không phải sửa
 // lại khi làm POD.
+// T3 (đã triển khai): guard hoàn thành nằm NGOÀI máy trạng thái — xem
+// completionBlockReason bên dưới và RPC freight_acct_complete_booking
+// (advance_booking phía server uỷ thác mọi lần gọi sang COMPLETED về đó).
 
 export const BOOKING_STATUSES = [
   'PENDING_CONFIRM',
@@ -128,6 +134,34 @@ const ACTION_LABELS: Partial<Record<BookingStatus, string>> = {
   COMPLETED: 'Hoàn thành chuyến',
   DISPUTED: 'Gắn cờ tranh chấp',
   CANCELLED: 'Huỷ chuyến',
+}
+
+// ----- Guard hoàn thành chuyến (T3) -----
+
+/** Lý do chặn hoàn thành — mã khớp mã lỗi RPC (client map sang tiếng Việt qua freightErrText). */
+export type CompletionBlock = 'pod_not_confirmed' | 'record_disputed'
+
+/**
+ * Vì sao chuyến chưa hoàn thành được (null = không bị chặn):
+ * - chuyến ĐÃ có POD (podStatus khác null) thì POD gần nhất phải
+ *   CONFIRMED — chuyến chưa từng có POD (podStatus null) giữ đường T1;
+ * - ghi nhận cước đang DISPUTED_BY_SIDE thì hai bên phải chốt lại đã.
+ * Máy trạng thái (canTransitionBooking) vẫn là điều kiện cần riêng.
+ */
+export function completionBlockReason(podStatus: PodStatus | null, paymentStatus: PaymentStatus | null): CompletionBlock | null {
+  if (podStatus !== null && podStatus !== 'CONFIRMED') return 'pod_not_confirmed'
+  if (paymentStatus === 'DISPUTED_BY_SIDE') return 'record_disputed'
+  return null
+}
+
+/** Hoàn thành được = máy trạng thái cho phép phía này VÀ không vướng guard T3. */
+export function canCompleteBooking(
+  from: BookingStatus,
+  side: BookingSide,
+  podStatus: PodStatus | null,
+  paymentStatus: PaymentStatus | null,
+): boolean {
+  return canTransitionBooking(from, 'COMPLETED', side) && completionBlockReason(podStatus, paymentStatus) === null
 }
 
 /** Các nút hành động UI hiển thị cho một phía ở trạng thái hiện tại. */

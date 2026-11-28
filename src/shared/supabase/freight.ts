@@ -57,6 +57,22 @@ const FREIGHT_ERRORS: Record<string, string> = {
   driver_not_found: 'Không tìm thấy tài xế của nhà xe này.',
   has_active_booking: 'Tải đang có chuyến đang chạy — hãy huỷ chuyến trước.',
   already_booked: 'Tải này đã có một chuyến đang sống.',
+  // T3 — POD / tracking / ghi nhận cước:
+  pod_not_found: 'Chuyến này chưa có POD nào.',
+  pod_not_submitted: 'POD không ở trạng thái chờ xác nhận.',
+  pod_photo_required: 'POD cần ít nhất 1 ảnh.',
+  receiver_required: 'Cần ghi tên người nhận hàng.',
+  pod_not_confirmed: 'Chưa hoàn thành được: POD chưa được chủ hàng xác nhận.',
+  record_disputed: 'Chưa hoàn thành được: phần ghi nhận cước đang bị gắn cờ tranh chấp — hai bên cần chốt lại trước.',
+  record_not_found: 'Chưa có ghi nhận cước cho chuyến này.',
+  invalid_amount: 'Số tiền phải lớn hơn 0.',
+  fee_not_found: 'Không tìm thấy khoản phụ phí này.',
+  fee_already_confirmed: 'Khoản phụ phí đã được phía còn lại xác nhận, không rút/sửa được nữa.',
+  cannot_confirm_own_fee: 'Không tự xác nhận phụ phí do chính mình đề xuất được — cần phía còn lại xác nhận.',
+  payment_not_marked: 'Chưa có phía nào đánh dấu đã thanh toán.',
+  cannot_confirm_own_payment: 'Không tự xác nhận thanh toán do chính mình đánh dấu được — cần phía còn lại xác nhận.',
+  payment_already_confirmed: 'Thanh toán đã được hai phía xác nhận xong.',
+  tracking_not_found: 'Link theo dõi không tồn tại, đã bị thu hồi hoặc đã hết hạn.',
 }
 
 /** Map lỗi RPC (mã cấu trúc trong message) sang tiếng Việt; không rõ thì báo chung. */
@@ -202,4 +218,37 @@ export async function listBookingEvents(bookingId: string): Promise<BookingEvent
 export async function getLoadById(loadId: string): Promise<FreightLoad | null> {
   const rows = await query<FreightLoad[]>(() => sb().from('freight_loads').select('*').eq('id', loadId))
   return rows[0] ?? null
+}
+
+// ----- T3: tracking công khai cho khách nhận (không cần đăng nhập) -----
+
+export interface PublicTrackingEvent {
+  event_type: string
+  created_at: string
+}
+
+/**
+ * Dữ liệu trang #/track/<token> — RPC freight_public_tracking chỉ trả
+ * mã chuyến, trạng thái, tỉnh lấy/giao, cửa sổ giờ dự kiến, mốc thực
+ * tế và danh sách mốc sự kiện (loại + thời gian). Không giá, không
+ * SĐT, không địa chỉ chi tiết, không ghi chú.
+ */
+export interface PublicTracking {
+  code: string
+  status: BookingStatus
+  pickup_province: string | null
+  delivery_province: string | null
+  pickup_window_from: string | null
+  pickup_window_to: string | null
+  delivery_window_to: string | null
+  pickup_at_actual: string | null
+  delivered_at_actual: string | null
+  events: PublicTrackingEvent[]
+}
+
+/** Gọi bằng anon key khi chưa có session vẫn chạy (RPC GRANT cho anon). */
+export async function getPublicTracking(token: string): Promise<PublicTracking> {
+  const { data, error } = await sb().rpc('freight_public_tracking', { p_token: token })
+  if (error) throw error
+  return data as PublicTracking
 }

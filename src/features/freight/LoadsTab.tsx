@@ -1008,7 +1008,26 @@ function LoadBidsDialog({
             </div>
             <p className="text-slate-600">
               {vehicle ? `Xe dự kiến: ${vehicle.plate} — ${vehicle.vehicle_type} · ` : ''}
-              {driver ? `Tài xế: ${driver.full_name} · ` : ''}
+              {driver ? `Tài xế: ${driver.full_name}` : ''}
+              {driver?.phone && (
+                <>
+                  {' ('}
+                  <a className="underline" href={`tel:${driver.phone.replace(/\s/g, '')}`}>
+                    {driver.phone}
+                  </a>
+                  {')'}
+                </>
+              )}
+              {driver ? ' · ' : ''}
+              {carrier?.contact_phone && (
+                <>
+                  Liên hệ nhà xe:{' '}
+                  <a className="underline" href={`tel:${carrier.contact_phone.replace(/\s/g, '')}`}>
+                    {carrier.contact_phone}
+                  </a>
+                  {' · '}
+                </>
+              )}
               {b.eta_pickup_at ? `Có thể lấy hàng ${fmtDateTime(b.eta_pickup_at)} · ` : ''}
               Hiệu lực đến {fmtDateTime(b.expires_at)}
               {b.closed_reason && BID_CLOSED_REASON_LABELS[b.closed_reason]

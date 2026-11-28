@@ -5,6 +5,7 @@ const OverviewPage = lazy(() => import('../features/overview/OverviewPage.tsx'))
 const OrdersPage = lazy(() => import('../features/orders/OrdersPage.tsx'))
 const CarriersPage = lazy(() => import('../features/carriers/CarriersPage.tsx'))
 const AccountPage = lazy(() => import('../features/orders/AccountPage.tsx'))
+const TrackingPage = lazy(() => import('../features/freight/TrackingPage.tsx'))
 
 type TabId = 'overview' | 'tools' | 'orders' | 'carriers' | 'me'
 
@@ -75,6 +76,20 @@ export default function App() {
   const active: TabId = tool ? 'tools' : tab
   const title = tool?.title ?? (active === 'me' ? 'Tài khoản' : TABS.find((t) => t.id === active)!.label)
   const online = useOnline()
+
+  // Link tracking công khai cho khách nhận (#/track/<token>): trang độc
+  // lập, KHÔNG qua khung điều hướng và KHÔNG yêu cầu đăng nhập. Return
+  // đặt sau mọi hook để không đổi thứ tự hook khi route thay đổi.
+  const trackToken = route.startsWith('track/') ? decodeURIComponent(route.slice('track/'.length)) : null
+  if (trackToken) {
+    return (
+      <main className="min-h-dvh bg-slate-50 p-4">
+        <Suspense fallback={<p className="text-slate-600">Đang tải…</p>}>
+          <TrackingPage token={trackToken} />
+        </Suspense>
+      </main>
+    )
+  }
 
   function go(id: TabId) {
     setTab(id)

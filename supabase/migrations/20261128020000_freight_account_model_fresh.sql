@@ -22,6 +22,23 @@
 --   Phần 3. Máy trạng thái tải KHÔNG thêm trạng thái BIDDING — "đang có
 --   chào giá" là trạng thái hiển thị suy ra từ bid PENDING.
 --
+--   T3 (mục 9): bảng pod_records + bucket storage 'pod-documents',
+--   bảng freight_records (ghi nhận cước hai phía xác nhận), cột
+--   freight_bookings.tracking_token / tracking_expires_at + RPC công
+--   khai freight_public_tracking (GRANT cho anon — chỉ mốc sự kiện,
+--   không giá/SĐT/địa chỉ), RPC freight_acct_submit_pod /
+--   confirm_pod / reject_pod / complete_booking (cổng duy nhất vào
+--   COMPLETED; advance_booking uỷ thác sang) / create_tracking_link /
+--   revoke_tracking_link / get_or_create_freight_record /
+--   propose_extra_fee / confirm_extra_fee / remove_extra_fee /
+--   mark_paid / confirm_payment / dispute_record. Mã lỗi T3:
+--   pod_not_found, pod_not_submitted, pod_photo_required,
+--   receiver_required, pod_not_confirmed, record_disputed,
+--   record_not_found, invalid_amount, fee_not_found,
+--   fee_already_confirmed, cannot_confirm_own_fee, payment_not_marked,
+--   cannot_confirm_own_payment, payment_already_confirmed,
+--   tracking_not_found.
+--
 -- Nội dung:
 --   Mỗi tài khoản (auth.users) có MỘT hồ sơ đăng ký riêng
 --   (freight_account_profiles, hai cờ độc lập is_shipper / is_carrier),
@@ -1348,6 +1365,14 @@ DECLARE
   v_row public.freight_bookings;
   v_side text;
 BEGIN
+  -- T3 (Phần 9): hoàn thành chuyến PHẢI qua cổng riêng
+  -- freight_acct_complete_booking (guard: POD đã CONFIRMED nếu chuyến
+  -- đã dùng POD + ghi nhận cước không ở trạng thái tranh chấp). Hàm đó
+  -- định nghĩa ở Phần 9 — plpgsql tra cứu hàm lúc chạy nên gọi xuôi
+  -- được; uỷ thác tại đây để không còn đường vòng qua advance.
+  IF p_to_status = 'COMPLETED' THEN
+    RETURN public.freight_acct_complete_booking(p_booking_id, p_note);
+  END IF;
   SELECT * INTO v_b FROM public.freight_bookings WHERE id = p_booking_id FOR UPDATE;
   IF NOT FOUND THEN
     RAISE EXCEPTION 'booking_not_found';
@@ -2113,11 +2138,835 @@ GRANT EXECUTE ON FUNCTION public.freight_acct_reject_bid(uuid, text) TO authenti
 GRANT EXECUTE ON FUNCTION public.freight_acct_accept_bid(uuid) TO authenticated;
 GRANT EXECUTE ON FUNCTION public.freight_acct_expire_stale() TO authenticated;
 
+-- ---------------------------------------------------------------------
+-- 9. T3 — POD + LINK TRACKING CÔNG KHAI + GHI NHẬN CƯỚC
+-- Thiết kế: thiet-ke-lop-trung-gian-giao-tiep-v1.md mục 2.5 + T3.
+-- Triết lý Bản A giữ nguyên: hệ thống CHỈ GHI NHẬN — POD do nhà xe nộp,
+-- chủ hàng tự xác nhận/phản hồi; cước do hai phía tự đề xuất/xác nhận
+-- lẫn nhau; không có bước sàn phê duyệt hay phân xử nào. Guard duy
+-- nhất ở mốc COMPLETED là TOÀN VẸN DỮ LIỆU: chuyến ĐÃ dùng POD thì
+-- POD phải ở trạng thái CONFIRMED mới hoàn thành được, và phần ghi
+-- nhận cước đang bị gắn cờ tranh chấp thì chưa đóng chuyến được (hai
+-- bên tự chốt lại). Chuyến CHƯA từng có POD giữ đường hoàn thành T1
+-- (tương thích ngược với dữ liệu/luồng trước T3).
+-- Thứ tự: phần này đứng SAU mọi bảng freight_* và helper
+-- freight_acct_booking_visible (Phần 5) mà nó tham chiếu.
+-- ---------------------------------------------------------------------
+
+-- ----- 9.1 Bảng POD + ghi nhận cước; cột tracking trên booking -----
+
+CREATE TABLE IF NOT EXISTS public.pod_records (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  booking_id uuid NOT NULL REFERENCES public.freight_bookings (id) ON DELETE CASCADE,
+  submitted_by uuid NOT NULL,
+  receiver_name text NOT NULL,
+  -- jsonb mảng đường dẫn trong bucket 'pod-documents', dạng
+  -- '<booking_id>/<file>.jpg'; RPC bắt buộc >= 1 ảnh.
+  photos jsonb NOT NULL DEFAULT '[]'::jsonb,
+  packages_delivered int,
+  damage_note text,
+  signature_path text,
+  status text NOT NULL DEFAULT 'SUBMITTED' CHECK (status IN ('SUBMITTED', 'CONFIRMED', 'REJECTED')),
+  submitted_at timestamptz NOT NULL DEFAULT now(),
+  responded_by uuid,
+  responded_at timestamptz,
+  response_note text
+);
+CREATE INDEX IF NOT EXISTS idx_pod_records_booking ON public.pod_records (booking_id, submitted_at DESC);
+
+CREATE TABLE IF NOT EXISTS public.freight_records (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  booking_id uuid NOT NULL UNIQUE REFERENCES public.freight_bookings (id) ON DELETE CASCADE,
+  price_agreed numeric,
+  -- Mảng khoản phụ phí: {label, amount, proposed_by, proposed_side,
+  -- confirmed_by (null = chưa xác nhận), confirmed_at, created_at}.
+  -- Chỉ khoản có confirmed_by mới tính vào final_amount.
+  extra_fees jsonb NOT NULL DEFAULT '[]'::jsonb,
+  final_amount numeric NOT NULL DEFAULT 0,
+  payment_status text NOT NULL DEFAULT 'UNPAID' CHECK (payment_status IN ('UNPAID', 'PAID_OUTSIDE', 'DISPUTED_BY_SIDE')),
+  marked_paid_by uuid,
+  marked_paid_at timestamptz,
+  confirmed_by uuid,
+  confirmed_at timestamptz,
+  note text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+DROP TRIGGER IF EXISTS trg_freight_records_touch ON public.freight_records;
+CREATE TRIGGER trg_freight_records_touch
+  BEFORE UPDATE ON public.freight_records
+  FOR EACH ROW EXECUTE FUNCTION public.freight_touch_updated_at();
+
+-- Link tracking công khai: token ngẫu nhiên 64 ký tự hex (2 uuid ghép),
+-- không chứa bất kỳ thông tin nghiệp vụ nào; tái tạo token = link cũ
+-- chết ngay. Hạn mặc định 30 ngày do RPC tạo link ấn định.
+ALTER TABLE public.freight_bookings ADD COLUMN IF NOT EXISTS tracking_token text;
+ALTER TABLE public.freight_bookings ADD COLUMN IF NOT EXISTS tracking_expires_at timestamptz;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_freight_bookings_tracking_token
+  ON public.freight_bookings (tracking_token) WHERE tracking_token IS NOT NULL;
+
+-- ----- 9.2 RLS: chỉ hai phía của booking đọc được; ghi chỉ qua RPC -----
+
+ALTER TABLE public.pod_records ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.freight_records ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS pod_records_select ON public.pod_records;
+CREATE POLICY pod_records_select ON public.pod_records
+  FOR SELECT TO authenticated USING (public.freight_acct_booking_visible(booking_id));
+DROP POLICY IF EXISTS freight_records_select ON public.freight_records;
+CREATE POLICY freight_records_select ON public.freight_records
+  FOR SELECT TO authenticated USING (public.freight_acct_booking_visible(booking_id));
+
+GRANT SELECT ON public.pod_records, public.freight_records TO authenticated;
+
+-- ----- 9.3 Bucket ảnh POD + policy storage -----
+-- Bám pattern bucket 'chat-images' của phần đơn/chat: bucket riêng tư,
+-- client tự nén ảnh rồi upload, đọc qua signed URL. Đường dẫn
+-- '<booking_id>/<file>' — chỉ phía của booking đó mới upload/đọc/xoá.
+
+INSERT INTO storage.buckets (id, name, public)
+VALUES ('pod-documents', 'pod-documents', false)
+ON CONFLICT (id) DO NOTHING;
+
+/** Đường dẫn POD thuộc booking mà auth.uid() thấy được không (parse an toàn). */
+CREATE OR REPLACE FUNCTION public.freight_acct_pod_path_visible(p_name text)
+RETURNS boolean
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_booking_id uuid;
+BEGIN
+  BEGIN
+    v_booking_id := split_part(COALESCE(p_name, ''), '/', 1)::uuid;
+  EXCEPTION WHEN OTHERS THEN
+    RETURN false;
+  END;
+  RETURN public.freight_acct_booking_visible(v_booking_id);
+END;
+$$;
+
+DROP POLICY IF EXISTS pod_documents_select ON storage.objects;
+CREATE POLICY pod_documents_select ON storage.objects
+  FOR SELECT TO authenticated
+  USING (bucket_id = 'pod-documents' AND public.freight_acct_pod_path_visible(name));
+DROP POLICY IF EXISTS pod_documents_insert ON storage.objects;
+CREATE POLICY pod_documents_insert ON storage.objects
+  FOR INSERT TO authenticated
+  WITH CHECK (bucket_id = 'pod-documents' AND public.freight_acct_pod_path_visible(name));
+DROP POLICY IF EXISTS pod_documents_delete ON storage.objects;
+CREATE POLICY pod_documents_delete ON storage.objects
+  FOR DELETE TO authenticated
+  USING (bucket_id = 'pod-documents' AND public.freight_acct_pod_path_visible(name));
+
+-- ----- 9.4 Helper tính tiền + lấy/tạo ghi nhận cước -----
+
+/** Tổng cuối = giá chốt + tổng phụ phí ĐÃ được phía còn lại xác nhận. */
+CREATE OR REPLACE FUNCTION public.freight_record_final_amount(p_price numeric, p_fees jsonb)
+RETURNS numeric
+LANGUAGE sql
+IMMUTABLE
+AS $$
+  SELECT COALESCE(p_price, 0) + COALESCE((
+    SELECT sum((e ->> 'amount')::numeric)
+    FROM jsonb_array_elements(COALESCE(p_fees, '[]'::jsonb)) AS e
+    WHERE e ->> 'confirmed_by' IS NOT NULL
+  ), 0);
+$$;
+
+/**
+ * Lấy ghi nhận cước của booking, chưa có thì tạo với price_agreed lấy
+ * snapshot từ booking. Người gọi phải là một phía của booking.
+ */
+CREATE OR REPLACE FUNCTION public.freight_acct_ensure_record(p_booking_id uuid)
+RETURNS public.freight_records
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid uuid := public.freight_require_uid();
+  v_b public.freight_bookings;
+  v_r public.freight_records;
+BEGIN
+  SELECT * INTO v_b FROM public.freight_bookings WHERE id = p_booking_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'booking_not_found';
+  END IF;
+  IF public.freight_acct_actor_side(v_b.shipper_account_id, v_b.carrier_account_id) IS NULL THEN
+    RAISE EXCEPTION 'not_party';
+  END IF;
+  SELECT * INTO v_r FROM public.freight_records WHERE booking_id = p_booking_id FOR UPDATE;
+  IF NOT FOUND THEN
+    INSERT INTO public.freight_records (booking_id, price_agreed, final_amount)
+    VALUES (p_booking_id, v_b.price_agreed, public.freight_record_final_amount(v_b.price_agreed, '[]'::jsonb))
+    ON CONFLICT (booking_id) DO NOTHING
+    RETURNING * INTO v_r;
+    IF v_r.id IS NULL THEN
+      SELECT * INTO v_r FROM public.freight_records WHERE booking_id = p_booking_id;
+    END IF;
+  END IF;
+  RETURN v_r;
+END;
+$$;
+
+-- ----- 9.5 RPC POD -----
+
+/**
+ * Nhà xe/tài xế nộp POD (tối thiểu 1 ảnh + tên người nhận):
+ *   ARRIVED_DELIVERY -> DELIVERED (+ delivered_at_actual, đồng bộ đơn);
+ *   DELIVERED khi chuyến chưa có POD nào -> giữ DELIVERED (nộp bổ sung);
+ *   DISPUTED với POD gần nhất bị REJECTED -> DELIVERED (nộp lại).
+ * Sự kiện POD_SUBMITTED. Ảnh phải đã upload lên bucket 'pod-documents'
+ * ở đường dẫn '<booking_id>/...' trước khi gọi (client chịu trách
+ * nhiệm upload; RPC chỉ ghi nhận đường dẫn).
+ */
+CREATE OR REPLACE FUNCTION public.freight_acct_submit_pod(
+  p_booking_id uuid, p_receiver_name text, p_photos jsonb,
+  p_packages_delivered int, p_damage_note text
+)
+RETURNS public.pod_records
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid uuid := public.freight_require_uid();
+  v_b public.freight_bookings;
+  v_side text;
+  v_latest public.pod_records;
+  v_row public.pod_records;
+  v_new_status text;
+BEGIN
+  SELECT * INTO v_b FROM public.freight_bookings WHERE id = p_booking_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'booking_not_found';
+  END IF;
+  v_side := public.freight_acct_actor_side(v_b.shipper_account_id, v_b.carrier_account_id);
+  IF v_side IS NULL THEN
+    RAISE EXCEPTION 'not_party';
+  END IF;
+  -- Tự vận chuyển: người gọi là cả hai phía — nộp POD là việc phía nhà xe.
+  IF v_side = 'SHIPPER' AND v_b.shipper_account_id = v_uid AND v_b.carrier_account_id = v_uid THEN
+    v_side := 'CARRIER';
+  END IF;
+  IF v_side NOT IN ('CARRIER', 'DRIVER') THEN
+    RAISE EXCEPTION 'not_party';
+  END IF;
+  IF COALESCE(btrim(p_receiver_name), '') = '' THEN
+    RAISE EXCEPTION 'receiver_required';
+  END IF;
+  IF p_photos IS NULL OR jsonb_typeof(p_photos) <> 'array' OR jsonb_array_length(p_photos) = 0 THEN
+    RAISE EXCEPTION 'pod_photo_required';
+  END IF;
+  SELECT * INTO v_latest FROM public.pod_records
+  WHERE booking_id = v_b.id ORDER BY submitted_at DESC LIMIT 1;
+  IF v_b.status = 'ARRIVED_DELIVERY' THEN
+    v_new_status := 'DELIVERED';
+  ELSIF v_b.status = 'DELIVERED' AND v_latest.id IS NULL THEN
+    v_new_status := 'DELIVERED';
+  ELSIF v_b.status = 'DISPUTED' AND v_latest.status = 'REJECTED' THEN
+    v_new_status := 'DELIVERED';
+  ELSE
+    RAISE EXCEPTION 'invalid_transition';
+  END IF;
+  INSERT INTO public.pod_records
+    (booking_id, submitted_by, receiver_name, photos, packages_delivered, damage_note, status)
+  VALUES
+    (v_b.id, v_uid, btrim(p_receiver_name), p_photos, p_packages_delivered, p_damage_note, 'SUBMITTED')
+  RETURNING * INTO v_row;
+  IF v_b.status <> v_new_status OR v_b.delivered_at_actual IS NULL THEN
+    UPDATE public.freight_bookings
+    SET status = v_new_status,
+        delivered_at_actual = COALESCE(delivered_at_actual, now())
+    WHERE id = v_b.id;
+  END IF;
+  PERFORM public.freight_add_event(v_b.id, 'POD_SUBMITTED', v_side, v_b.status, v_new_status, p_damage_note, NULL, NULL);
+  PERFORM public.freight_sync_order(v_b.order_id, v_b.code, 'DELIVERED');
+  RETURN v_row;
+END;
+$$;
+
+/** Chủ hàng xác nhận POD đang chờ: POD -> CONFIRMED, chuyến -> POD_CONFIRMED. */
+CREATE OR REPLACE FUNCTION public.freight_acct_confirm_pod(p_booking_id uuid)
+RETURNS public.pod_records
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid uuid := public.freight_require_uid();
+  v_b public.freight_bookings;
+  v_latest public.pod_records;
+  v_row public.pod_records;
+BEGIN
+  SELECT * INTO v_b FROM public.freight_bookings WHERE id = p_booking_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'booking_not_found';
+  END IF;
+  IF public.freight_acct_actor_side(v_b.shipper_account_id, v_b.carrier_account_id) IS DISTINCT FROM 'SHIPPER' THEN
+    RAISE EXCEPTION 'not_party';
+  END IF;
+  SELECT * INTO v_latest FROM public.pod_records
+  WHERE booking_id = v_b.id ORDER BY submitted_at DESC LIMIT 1;
+  IF v_latest.id IS NULL THEN
+    RAISE EXCEPTION 'pod_not_found';
+  END IF;
+  IF v_latest.status <> 'SUBMITTED' THEN
+    RAISE EXCEPTION 'pod_not_submitted';
+  END IF;
+  IF v_b.status NOT IN ('DELIVERED', 'DISPUTED') THEN
+    RAISE EXCEPTION 'invalid_transition';
+  END IF;
+  UPDATE public.pod_records
+  SET status = 'CONFIRMED', responded_by = v_uid, responded_at = now(), response_note = NULL
+  WHERE id = v_latest.id
+  RETURNING * INTO v_row;
+  UPDATE public.freight_bookings SET status = 'POD_CONFIRMED' WHERE id = v_b.id;
+  PERFORM public.freight_add_event(v_b.id, 'POD_CONFIRMED', 'SHIPPER', v_b.status, 'POD_CONFIRMED', NULL, NULL, NULL);
+  RETURN v_row;
+END;
+$$;
+
+/**
+ * Chủ hàng phản hồi POD (bắt buộc ghi lý do): POD -> REJECTED, chuyến
+ * -> DISPUTED + sự kiện ISSUE_OPENED. Hai bên tự xử qua chat; nhà xe
+ * nộp lại POD để chuyến quay về DELIVERED. Hệ thống không phân xử.
+ */
+CREATE OR REPLACE FUNCTION public.freight_acct_reject_pod(p_booking_id uuid, p_note text)
+RETURNS public.pod_records
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid uuid := public.freight_require_uid();
+  v_b public.freight_bookings;
+  v_latest public.pod_records;
+  v_row public.pod_records;
+BEGIN
+  SELECT * INTO v_b FROM public.freight_bookings WHERE id = p_booking_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'booking_not_found';
+  END IF;
+  IF public.freight_acct_actor_side(v_b.shipper_account_id, v_b.carrier_account_id) IS DISTINCT FROM 'SHIPPER' THEN
+    RAISE EXCEPTION 'not_party';
+  END IF;
+  IF COALESCE(btrim(p_note), '') = '' THEN
+    RAISE EXCEPTION 'reason_required';
+  END IF;
+  SELECT * INTO v_latest FROM public.pod_records
+  WHERE booking_id = v_b.id ORDER BY submitted_at DESC LIMIT 1;
+  IF v_latest.id IS NULL THEN
+    RAISE EXCEPTION 'pod_not_found';
+  END IF;
+  IF v_latest.status <> 'SUBMITTED' THEN
+    RAISE EXCEPTION 'pod_not_submitted';
+  END IF;
+  IF v_b.status NOT IN ('DELIVERED', 'DISPUTED') THEN
+    RAISE EXCEPTION 'invalid_transition';
+  END IF;
+  UPDATE public.pod_records
+  SET status = 'REJECTED', responded_by = v_uid, responded_at = now(), response_note = btrim(p_note)
+  WHERE id = v_latest.id
+  RETURNING * INTO v_row;
+  UPDATE public.freight_bookings SET status = 'DISPUTED' WHERE id = v_b.id;
+  PERFORM public.freight_add_event(v_b.id, 'POD_REJECTED', 'SHIPPER', v_b.status, 'DISPUTED', p_note, NULL, NULL);
+  PERFORM public.freight_add_event(v_b.id, 'ISSUE_OPENED', 'SHIPPER', 'DISPUTED', 'DISPUTED', p_note, NULL, NULL);
+  RETURN v_row;
+END;
+$$;
+
+-- ----- 9.6 Hoàn thành chuyến (cổng duy nhất vào COMPLETED) -----
+
+/**
+ * freight_acct_advance_booking uỷ thác mọi lần gọi to='COMPLETED' về
+ * đây. Guard T3 (toàn vẹn dữ liệu, không phải phê duyệt):
+ *   - chuyến ĐÃ có POD: POD gần nhất phải CONFIRMED
+ *     (mã pod_not_confirmed);
+ *   - ghi nhận cước đang DISPUTED_BY_SIDE: chặn (mã record_disputed)
+ *     cho tới khi hai phía chốt lại qua mark_paid/confirm_payment.
+ * Chuyến chưa có POD và chưa mở ghi nhận cước: đi đúng đường T1.
+ */
+CREATE OR REPLACE FUNCTION public.freight_acct_complete_booking(p_booking_id uuid, p_note text)
+RETURNS public.freight_bookings
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid uuid := public.freight_require_uid();
+  v_b public.freight_bookings;
+  v_row public.freight_bookings;
+  v_side text;
+  v_pod_status text;
+  v_rec_status text;
+BEGIN
+  SELECT * INTO v_b FROM public.freight_bookings WHERE id = p_booking_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'booking_not_found';
+  END IF;
+  v_side := public.freight_acct_actor_side(v_b.shipper_account_id, v_b.carrier_account_id);
+  IF v_side IS NULL THEN
+    RAISE EXCEPTION 'not_party';
+  END IF;
+  IF NOT public.freight_booking_transition_allowed(v_b.status, 'COMPLETED', v_side) THEN
+    IF v_b.shipper_account_id = v_uid AND v_b.carrier_account_id = v_uid
+       AND public.freight_booking_transition_allowed(v_b.status, 'COMPLETED', 'CARRIER') THEN
+      v_side := 'CARRIER';
+    ELSE
+      RAISE EXCEPTION 'invalid_transition';
+    END IF;
+  END IF;
+  SELECT p.status INTO v_pod_status FROM public.pod_records p
+  WHERE p.booking_id = v_b.id ORDER BY p.submitted_at DESC LIMIT 1;
+  IF FOUND AND v_pod_status <> 'CONFIRMED' THEN
+    RAISE EXCEPTION 'pod_not_confirmed';
+  END IF;
+  SELECT r.payment_status INTO v_rec_status FROM public.freight_records r
+  WHERE r.booking_id = v_b.id;
+  IF FOUND AND v_rec_status = 'DISPUTED_BY_SIDE' THEN
+    RAISE EXCEPTION 'record_disputed';
+  END IF;
+  UPDATE public.freight_bookings SET status = 'COMPLETED' WHERE id = v_b.id
+  RETURNING * INTO v_row;
+  IF v_b.shipper_account_id IS NOT NULL AND v_b.carrier_account_id IS NOT NULL
+     AND v_b.shipper_account_id <> v_b.carrier_account_id THEN
+    -- Hai phía hoàn thành một chuyến cùng nhau -> tự kết nối PAST_DEAL
+    -- (giống advance_booking; lỗi ở đây không chặn hoàn thành).
+    BEGIN
+      INSERT INTO public.freight_account_links
+        (requester_account_id, addressee_account_id, source, status, created_by)
+      VALUES
+        (v_b.shipper_account_id, v_b.carrier_account_id, 'PAST_DEAL', 'ACCEPTED', NULL)
+      ON CONFLICT (LEAST(requester_account_id, addressee_account_id),
+                   GREATEST(requester_account_id, addressee_account_id))
+      DO UPDATE SET status = 'ACCEPTED';
+    EXCEPTION WHEN OTHERS THEN
+      RAISE NOTICE 'Khong tu tao duoc ket noi PAST_DEAL cho chuyen %: %', v_b.code, SQLERRM;
+    END;
+  END IF;
+  PERFORM public.freight_add_event(v_b.id, 'COMPLETED', v_side, v_b.status, 'COMPLETED', p_note, NULL, NULL);
+  PERFORM public.freight_sync_order(v_b.order_id, v_b.code, 'COMPLETED');
+  RETURN v_row;
+END;
+$$;
+
+-- ----- 9.7 Link tracking công khai cho khách nhận -----
+
+/** Tạo (hoặc tái tạo — link cũ chết ngay) link tracking; hạn 30 ngày. */
+CREATE OR REPLACE FUNCTION public.freight_acct_create_tracking_link(p_booking_id uuid)
+RETURNS jsonb
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_b public.freight_bookings;
+  v_token text;
+  v_expires timestamptz;
+BEGIN
+  PERFORM public.freight_require_uid();
+  SELECT * INTO v_b FROM public.freight_bookings WHERE id = p_booking_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'booking_not_found';
+  END IF;
+  IF public.freight_acct_actor_side(v_b.shipper_account_id, v_b.carrier_account_id) IS NULL THEN
+    RAISE EXCEPTION 'not_party';
+  END IF;
+  v_token := replace(gen_random_uuid()::text, '-', '') || replace(gen_random_uuid()::text, '-', '');
+  v_expires := now() + interval '30 days';
+  UPDATE public.freight_bookings
+  SET tracking_token = v_token, tracking_expires_at = v_expires
+  WHERE id = v_b.id;
+  RETURN jsonb_build_object('token', v_token, 'expires_at', v_expires);
+END;
+$$;
+
+/** Thu hồi link tracking (xoá token). */
+CREATE OR REPLACE FUNCTION public.freight_acct_revoke_tracking_link(p_booking_id uuid)
+RETURNS public.freight_bookings
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_b public.freight_bookings;
+  v_row public.freight_bookings;
+BEGIN
+  PERFORM public.freight_require_uid();
+  SELECT * INTO v_b FROM public.freight_bookings WHERE id = p_booking_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'booking_not_found';
+  END IF;
+  IF public.freight_acct_actor_side(v_b.shipper_account_id, v_b.carrier_account_id) IS NULL THEN
+    RAISE EXCEPTION 'not_party';
+  END IF;
+  UPDATE public.freight_bookings
+  SET tracking_token = NULL, tracking_expires_at = NULL
+  WHERE id = v_b.id
+  RETURNING * INTO v_row;
+  RETURN v_row;
+END;
+$$;
+
+/**
+ * Tra cứu CÔNG KHAI bằng token (không cần đăng nhập — GRANT cho anon).
+ * CHỈ trả: mã chuyến, trạng thái, tỉnh lấy/giao, cửa sổ giờ dự kiến,
+ * mốc thời gian lấy/giao thực tế và danh sách mốc sự kiện (loại +
+ * thời gian). TUYỆT ĐỐI không trả giá, SĐT, địa chỉ chi tiết, tên
+ * người nhận/liên hệ, ghi chú sự kiện hay ghi chú nội bộ.
+ * Token sai/hết hạn/thu hồi -> 'tracking_not_found'.
+ */
+CREATE OR REPLACE FUNCTION public.freight_public_tracking(p_token text)
+RETURNS jsonb
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_b public.freight_bookings;
+  v_l public.freight_loads;
+  v_events jsonb;
+BEGIN
+  IF p_token IS NULL OR btrim(p_token) = '' THEN
+    RAISE EXCEPTION 'tracking_not_found';
+  END IF;
+  SELECT * INTO v_b FROM public.freight_bookings
+  WHERE tracking_token = btrim(p_token) AND tracking_expires_at > now();
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'tracking_not_found';
+  END IF;
+  SELECT * INTO v_l FROM public.freight_loads WHERE id = v_b.load_id;
+  SELECT COALESCE(
+    jsonb_agg(
+      jsonb_build_object('event_type', e.event_type, 'created_at', e.created_at)
+      ORDER BY e.id
+    ),
+    '[]'::jsonb
+  ) INTO v_events
+  FROM public.freight_booking_events e
+  WHERE e.booking_id = v_b.id;
+  RETURN jsonb_build_object(
+    'code', v_b.code,
+    'status', v_b.status,
+    'pickup_province', v_l.pickup_province,
+    'delivery_province', v_l.delivery_province,
+    'pickup_window_from', v_l.pickup_window_from,
+    'pickup_window_to', v_l.pickup_window_to,
+    'delivery_window_to', v_l.delivery_window_to,
+    'pickup_at_actual', v_b.pickup_at_actual,
+    'delivered_at_actual', v_b.delivered_at_actual,
+    'events', v_events
+  );
+END;
+$$;
+
+-- ----- 9.8 RPC ghi nhận cước -----
+
+/** Mở (hoặc lấy) ghi nhận cước của chuyến — một phía bất kỳ mở được. */
+CREATE OR REPLACE FUNCTION public.freight_acct_get_or_create_freight_record(p_booking_id uuid)
+RETURNS public.freight_records
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  RETURN public.freight_acct_ensure_record(p_booking_id);
+END;
+$$;
+
+/** Một phía đề xuất khoản phụ phí (chưa tính vào tổng cho tới khi phía còn lại xác nhận). */
+CREATE OR REPLACE FUNCTION public.freight_acct_propose_extra_fee(
+  p_booking_id uuid, p_label text, p_amount numeric
+)
+RETURNS public.freight_records
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid uuid := public.freight_require_uid();
+  v_b public.freight_bookings;
+  v_side text;
+  v_r public.freight_records;
+  v_fee jsonb;
+BEGIN
+  SELECT * INTO v_b FROM public.freight_bookings WHERE id = p_booking_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'booking_not_found';
+  END IF;
+  v_side := public.freight_acct_actor_side(v_b.shipper_account_id, v_b.carrier_account_id);
+  IF v_side IS NULL THEN
+    RAISE EXCEPTION 'not_party';
+  END IF;
+  IF COALESCE(btrim(p_label), '') = '' THEN
+    RAISE EXCEPTION 'note_required';
+  END IF;
+  IF p_amount IS NULL OR p_amount <= 0 THEN
+    RAISE EXCEPTION 'invalid_amount';
+  END IF;
+  v_r := public.freight_acct_ensure_record(p_booking_id);
+  v_fee := jsonb_build_object(
+    'label', btrim(p_label),
+    'amount', p_amount,
+    'proposed_by', v_uid,
+    'proposed_side', v_side,
+    'confirmed_by', null,
+    'confirmed_at', null,
+    'created_at', now()
+  );
+  UPDATE public.freight_records
+  SET extra_fees = extra_fees || jsonb_build_array(v_fee),
+      final_amount = public.freight_record_final_amount(price_agreed, extra_fees || jsonb_build_array(v_fee))
+  WHERE id = v_r.id
+  RETURNING * INTO v_r;
+  PERFORM public.freight_add_event(p_booking_id, 'EXTRA_FEE_PROPOSED', v_side, v_b.status, v_b.status,
+    btrim(p_label) || ': ' || p_amount::text, NULL, NULL);
+  RETURN v_r;
+END;
+$$;
+
+/** Phía CÒN LẠI xác nhận một khoản phụ phí (theo vị trí 0-based trong mảng). */
+CREATE OR REPLACE FUNCTION public.freight_acct_confirm_extra_fee(p_booking_id uuid, p_fee_index int)
+RETURNS public.freight_records
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid uuid := public.freight_require_uid();
+  v_b public.freight_bookings;
+  v_side text;
+  v_r public.freight_records;
+  v_fee jsonb;
+BEGIN
+  SELECT * INTO v_b FROM public.freight_bookings WHERE id = p_booking_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'booking_not_found';
+  END IF;
+  v_side := public.freight_acct_actor_side(v_b.shipper_account_id, v_b.carrier_account_id);
+  IF v_side IS NULL THEN
+    RAISE EXCEPTION 'not_party';
+  END IF;
+  v_r := public.freight_acct_ensure_record(p_booking_id);
+  SELECT * INTO v_r FROM public.freight_records WHERE id = v_r.id FOR UPDATE;
+  IF p_fee_index IS NULL OR p_fee_index < 0 OR p_fee_index >= jsonb_array_length(v_r.extra_fees) THEN
+    RAISE EXCEPTION 'fee_not_found';
+  END IF;
+  v_fee := v_r.extra_fees -> p_fee_index;
+  IF (v_fee ->> 'proposed_by')::uuid = v_uid THEN
+    RAISE EXCEPTION 'cannot_confirm_own_fee';
+  END IF;
+  IF v_fee ->> 'confirmed_by' IS NOT NULL THEN
+    RAISE EXCEPTION 'fee_already_confirmed';
+  END IF;
+  v_fee := jsonb_set(jsonb_set(v_fee, '{confirmed_by}', to_jsonb(v_uid::text)), '{confirmed_at}', to_jsonb(now()::text));
+  UPDATE public.freight_records
+  SET extra_fees = jsonb_set(extra_fees, ARRAY[p_fee_index::text], v_fee),
+      final_amount = public.freight_record_final_amount(price_agreed, jsonb_set(extra_fees, ARRAY[p_fee_index::text], v_fee))
+  WHERE id = v_r.id
+  RETURNING * INTO v_r;
+  PERFORM public.freight_add_event(p_booking_id, 'EXTRA_FEE_CONFIRMED', v_side, v_b.status, v_b.status,
+    (v_fee ->> 'label') || ': ' || (v_fee ->> 'amount'), NULL, NULL);
+  RETURN v_r;
+END;
+$$;
+
+/** Phía đề xuất rút khoản phụ phí của mình (chỉ khi chưa được xác nhận). */
+CREATE OR REPLACE FUNCTION public.freight_acct_remove_extra_fee(p_booking_id uuid, p_fee_index int)
+RETURNS public.freight_records
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid uuid := public.freight_require_uid();
+  v_b public.freight_bookings;
+  v_side text;
+  v_r public.freight_records;
+  v_fee jsonb;
+  v_fees jsonb;
+BEGIN
+  SELECT * INTO v_b FROM public.freight_bookings WHERE id = p_booking_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'booking_not_found';
+  END IF;
+  v_side := public.freight_acct_actor_side(v_b.shipper_account_id, v_b.carrier_account_id);
+  IF v_side IS NULL THEN
+    RAISE EXCEPTION 'not_party';
+  END IF;
+  v_r := public.freight_acct_ensure_record(p_booking_id);
+  SELECT * INTO v_r FROM public.freight_records WHERE id = v_r.id FOR UPDATE;
+  IF p_fee_index IS NULL OR p_fee_index < 0 OR p_fee_index >= jsonb_array_length(v_r.extra_fees) THEN
+    RAISE EXCEPTION 'fee_not_found';
+  END IF;
+  v_fee := v_r.extra_fees -> p_fee_index;
+  IF (v_fee ->> 'proposed_by')::uuid <> v_uid THEN
+    RAISE EXCEPTION 'forbidden';
+  END IF;
+  IF v_fee ->> 'confirmed_by' IS NOT NULL THEN
+    RAISE EXCEPTION 'fee_already_confirmed';
+  END IF;
+  SELECT COALESCE(jsonb_agg(e.value ORDER BY e.ord), '[]'::jsonb) INTO v_fees
+  FROM jsonb_array_elements(v_r.extra_fees) WITH ORDINALITY AS e(value, ord)
+  WHERE e.ord <> p_fee_index + 1;
+  UPDATE public.freight_records
+  SET extra_fees = v_fees,
+      final_amount = public.freight_record_final_amount(price_agreed, v_fees)
+  WHERE id = v_r.id
+  RETURNING * INTO v_r;
+  PERFORM public.freight_add_event(p_booking_id, 'EXTRA_FEE_REMOVED', v_side, v_b.status, v_b.status,
+    (v_fee ->> 'label') || ': ' || (v_fee ->> 'amount'), NULL, NULL);
+  RETURN v_r;
+END;
+$$;
+
+/**
+ * Một phía đánh dấu "đã thanh toán ngoài app". Đánh dấu lại sau tranh
+ * chấp sẽ xoá xác nhận cũ — phía còn lại phải xác nhận lại từ đầu.
+ */
+CREATE OR REPLACE FUNCTION public.freight_acct_mark_paid(p_booking_id uuid)
+RETURNS public.freight_records
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid uuid := public.freight_require_uid();
+  v_b public.freight_bookings;
+  v_side text;
+  v_r public.freight_records;
+BEGIN
+  SELECT * INTO v_b FROM public.freight_bookings WHERE id = p_booking_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'booking_not_found';
+  END IF;
+  v_side := public.freight_acct_actor_side(v_b.shipper_account_id, v_b.carrier_account_id);
+  IF v_side IS NULL THEN
+    RAISE EXCEPTION 'not_party';
+  END IF;
+  v_r := public.freight_acct_ensure_record(p_booking_id);
+  SELECT * INTO v_r FROM public.freight_records WHERE id = v_r.id FOR UPDATE;
+  IF v_r.payment_status = 'PAID_OUTSIDE' AND v_r.confirmed_by IS NOT NULL THEN
+    RAISE EXCEPTION 'payment_already_confirmed';
+  END IF;
+  UPDATE public.freight_records
+  SET payment_status = 'PAID_OUTSIDE', marked_paid_by = v_uid, marked_paid_at = now(),
+      confirmed_by = NULL, confirmed_at = NULL
+  WHERE id = v_r.id
+  RETURNING * INTO v_r;
+  PERFORM public.freight_add_event(p_booking_id, 'PAID_MARKED', v_side, v_b.status, v_b.status, NULL, NULL, NULL);
+  RETURN v_r;
+END;
+$$;
+
+/** Phía còn lại xác nhận đã nhận/đã trả tiền ngoài app. */
+CREATE OR REPLACE FUNCTION public.freight_acct_confirm_payment(p_booking_id uuid)
+RETURNS public.freight_records
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid uuid := public.freight_require_uid();
+  v_b public.freight_bookings;
+  v_side text;
+  v_r public.freight_records;
+BEGIN
+  SELECT * INTO v_b FROM public.freight_bookings WHERE id = p_booking_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'booking_not_found';
+  END IF;
+  v_side := public.freight_acct_actor_side(v_b.shipper_account_id, v_b.carrier_account_id);
+  IF v_side IS NULL THEN
+    RAISE EXCEPTION 'not_party';
+  END IF;
+  v_r := public.freight_acct_ensure_record(p_booking_id);
+  SELECT * INTO v_r FROM public.freight_records WHERE id = v_r.id FOR UPDATE;
+  IF v_r.marked_paid_by IS NULL THEN
+    RAISE EXCEPTION 'payment_not_marked';
+  END IF;
+  IF v_r.marked_paid_by = v_uid THEN
+    RAISE EXCEPTION 'cannot_confirm_own_payment';
+  END IF;
+  IF v_r.confirmed_by IS NOT NULL THEN
+    RAISE EXCEPTION 'payment_already_confirmed';
+  END IF;
+  UPDATE public.freight_records
+  SET confirmed_by = v_uid, confirmed_at = now()
+  WHERE id = v_r.id
+  RETURNING * INTO v_r;
+  PERFORM public.freight_add_event(p_booking_id, 'PAYMENT_CONFIRMED', v_side, v_b.status, v_b.status, NULL, NULL, NULL);
+  RETURN v_r;
+END;
+$$;
+
+/**
+ * Một phía gắn cờ tranh chấp CƯỚC (không đổi trạng thái chuyến): phần
+ * ghi nhận cước sang DISPUTED_BY_SIDE và chặn hoàn thành chuyến cho
+ * tới khi hai phía chốt lại (mark_paid -> confirm_payment). Hệ thống
+ * chỉ ghi nhận cờ + lý do, không phân xử.
+ */
+CREATE OR REPLACE FUNCTION public.freight_acct_dispute_record(p_booking_id uuid, p_note text)
+RETURNS public.freight_records
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid uuid := public.freight_require_uid();
+  v_b public.freight_bookings;
+  v_side text;
+  v_r public.freight_records;
+BEGIN
+  SELECT * INTO v_b FROM public.freight_bookings WHERE id = p_booking_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'booking_not_found';
+  END IF;
+  v_side := public.freight_acct_actor_side(v_b.shipper_account_id, v_b.carrier_account_id);
+  IF v_side IS NULL THEN
+    RAISE EXCEPTION 'not_party';
+  END IF;
+  IF COALESCE(btrim(p_note), '') = '' THEN
+    RAISE EXCEPTION 'reason_required';
+  END IF;
+  v_r := public.freight_acct_ensure_record(p_booking_id);
+  UPDATE public.freight_records
+  SET payment_status = 'DISPUTED_BY_SIDE', note = btrim(p_note)
+  WHERE id = v_r.id
+  RETURNING * INTO v_r;
+  PERFORM public.freight_add_event(p_booking_id, 'RECORD_DISPUTED', v_side, v_b.status, v_b.status, p_note, NULL, NULL);
+  RETURN v_r;
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.freight_acct_submit_pod(uuid, text, jsonb, int, text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.freight_acct_confirm_pod(uuid) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.freight_acct_reject_pod(uuid, text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.freight_acct_complete_booking(uuid, text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.freight_acct_create_tracking_link(uuid) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.freight_acct_revoke_tracking_link(uuid) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.freight_public_tracking(text) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.freight_acct_get_or_create_freight_record(uuid) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.freight_acct_propose_extra_fee(uuid, text, numeric) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.freight_acct_confirm_extra_fee(uuid, int) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.freight_acct_remove_extra_fee(uuid, int) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.freight_acct_mark_paid(uuid) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.freight_acct_confirm_payment(uuid) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.freight_acct_dispute_record(uuid, text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.freight_acct_pod_path_visible(text) TO authenticated;
+
 -- Realtime cho các bảng giao dịch (guarded: đã có trong publication thì bỏ qua).
 DO $$
 BEGIN
   ALTER PUBLICATION supabase_realtime ADD TABLE
-    public.freight_loads, public.freight_bookings, public.freight_booking_events, public.freight_bids;
+    public.freight_loads, public.freight_bookings, public.freight_booking_events, public.freight_bids,
+    public.pod_records, public.freight_records;
 EXCEPTION WHEN OTHERS THEN
   RAISE NOTICE 'Khong them duoc bang freight vao publication supabase_realtime (%). Kiem tra thu cong neu can Realtime.', SQLERRM;
 END;
@@ -2126,8 +2975,9 @@ $$;
 -- =====================================================================
 -- KIỂM CHỨNG SAU KHI ÁP (chạy tay trong SQL Editor):
 --
--- 1) Các bảng/view freight_* đã tồn tại (kỳ vọng 12 bảng + 1 view,
---    gồm freight_bids + freight_bid_history của T2):
+-- 1) Các bảng/view freight_* đã tồn tại (kỳ vọng 14 bảng + 1 view,
+--    gồm freight_bids + freight_bid_history của T2 và pod_records +
+--    freight_records của T3):
 --    SELECT table_name, table_type FROM information_schema.tables
 --    WHERE table_schema = 'public' AND table_name LIKE 'freight%'
 --    ORDER BY table_name;
@@ -2150,6 +3000,12 @@ $$;
 --    WHERE table_schema = 'public'
 --      AND (table_name, column_name) IN (('freight_loads','open_for_bids'),
 --                                        ('freight_bookings','bid_id'));
+--
+-- 3c) T3: cột tracking trên freight_bookings + bucket pod-documents:
+--    SELECT column_name FROM information_schema.columns
+--    WHERE table_schema = 'public' AND table_name = 'freight_bookings'
+--      AND column_name LIKE 'tracking%';
+--    SELECT id, public FROM storage.buckets WHERE id = 'pod-documents';
 --
 -- 4) Thử luồng bằng 2 tài khoản test thật (khớp kịch bản nghiệm thu
 --    trong huong-dan-reset-va-cai-lai-freight.md):
@@ -2180,6 +3036,9 @@ $$;
 --     freight_loads_discover    -> view mục 6 (có open_for_bids) [CO]
 --     freight_bids              -> mục 8 + RLS mục 8 (T2)     [CO]
 --     freight_bid_history       -> mục 8 + RLS mục 8 (T2)     [CO]
+--     pod_records               -> mục 9 + RLS mục 9 (T3)     [CO]
+--     freight_records           -> mục 9 + RLS mục 9 (T3)     [CO]
+--     bucket 'pod-documents'    -> storage mục 9 (T3)         [CO]
 --   RPC client gọi (freightAccount.ts):
 --     freight_acct_upsert_profile, freight_acct_invite_link,
 --     freight_acct_respond_link, freight_acct_create_load,
@@ -2192,6 +3051,18 @@ $$;
 --     freight_acct_withdraw_bid, freight_acct_reject_bid,
 --     freight_acct_accept_bid, freight_acct_expire_stale
 --       -> tất cả có ở mục 8 kèm GRANT EXECUTE.             [DU 6/6]
+--     freight_acct_submit_pod, freight_acct_confirm_pod,
+--     freight_acct_reject_pod, freight_acct_complete_booking,
+--     freight_acct_create_tracking_link,
+--     freight_acct_revoke_tracking_link,
+--     freight_acct_get_or_create_freight_record,
+--     freight_acct_propose_extra_fee, freight_acct_confirm_extra_fee,
+--     freight_acct_remove_extra_fee, freight_acct_mark_paid,
+--     freight_acct_confirm_payment, freight_acct_dispute_record
+--       -> tất cả có ở mục 9 kèm GRANT EXECUTE.            [DU 13/13]
+--     freight_public_tracking (trang #/track/<token>, gọi bằng
+--     anon key khi chưa đăng nhập)
+--       -> mục 9, GRANT EXECUTE cho anon + authenticated.   [CO]
 --   Client KHÔNG còn tham chiếu: freight_org_profiles,
 --   freight_carrier_profiles, freight_warehouse_profiles,
 --   freight_vehicles, freight_drivers, freight_service_routes,

@@ -127,6 +127,24 @@ BEGIN
 END;
 $$;
 
+-- ---------------------------------------------------------------------
+-- 5. (T3) Xoá bucket ảnh POD 'pod-documents': xoá objects thuộc bucket
+--    rồi xoá dòng bucket. ĐÂY LÀ NGOẠI LỆ CÓ CHỦ ĐÍCH DUY NHẤT ngoài
+--    tiền tố freight_ — chỉ đụng đúng bucket 'pod-documents' do lớp
+--    freight tạo ra (bucket 'chat-images' của phần đơn/chat và mọi
+--    bucket khác KHÔNG bị chạm). Toàn khối bọc EXCEPTION: nếu schema
+--    storage khác dự kiến thì bỏ qua, không làm fail cả reset.
+-- ---------------------------------------------------------------------
+DO $$
+BEGIN
+  DELETE FROM storage.objects WHERE bucket_id = 'pod-documents';
+  DELETE FROM storage.buckets WHERE id = 'pod-documents';
+  RAISE NOTICE 'Reset freight [5/5]: da xoa bucket pod-documents (objects + bucket).';
+EXCEPTION WHEN OTHERS THEN
+  RAISE NOTICE 'Reset freight [5/5]: bo qua buoc xoa bucket pod-documents (%).', SQLERRM;
+END;
+$$;
+
 -- =====================================================================
 -- KIỂM CHỨNG SAU RESET (các SELECT dưới đây tự chạy kèm khi Run cả file):
 --   - freight_con_lai PHAI = 0 (bảng + view + hàm + sequence).

@@ -10,6 +10,8 @@ import type { AccountLinkStatus } from '../../domain/freight/account'
 import type { BidStatus } from '../../domain/freight/bid'
 import type { BookingStatus } from '../../domain/freight/booking'
 import type { LoadStatus, LoadVisibility } from '../../domain/freight/load'
+import type { PodStatus } from '../../domain/freight/pod'
+import type { ExtraFee, PaymentStatus } from '../../domain/freight/record'
 
 const sb = () => {
   if (!supabase) throw new FreightError('unconfigured', 'Chưa cấu hình Supabase (thiếu VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY).')
@@ -176,6 +178,9 @@ export type AcctBooking = Booking & {
   my_driver_id: string | null
   /** T2: bid nguồn nếu chuyến sinh ra từ chào giá (null nếu chỉ định trực tiếp). */
   bid_id: string | null
+  /** T3: link tracking công khai cho khách nhận (null = chưa tạo/đã thu hồi). */
+  tracking_token: string | null
+  tracking_expires_at: string | null
 }
 
 export type { BookingEvent }
@@ -659,4 +664,182 @@ export async function listVehiclesByIds(ids: string[]): Promise<MyVehicle[]> {
 export async function listDriversByIds(ids: string[]): Promise<MyDriver[]> {
   if (ids.length === 0) return []
   return query<MyDriver[]>(() => sb().from('freight_my_drivers').select('*').in('id', ids))
+}
+
+/** Đọc một xe theo id (RLS tự lọc — không thấy/không có quyền thì null). */
+export async function getVehicleById(id: string): Promise<MyVehicle | null> {
+  const rows = await listVehiclesByIds([id])
+  return rows[0] ?? null
+}
+
+/** Đọc một tài xế theo id (RLS tự lọc — không thấy/không có quyền thì null). */
+export async function getDriverById(id: string): Promise<MyDriver | null> {
+  const rows = await listDriversByIds([id])
+  return rows[0] ?? null
+}
+
+// ----- T3: POD (bằng chứng giao hàng) -----
+
+export interface PodRecord {
+  id: string
+  booking_id: string
+  submitted_by: string
+  receiver_name: string
+  /** Đường dẫn trong bucket 'pod-documents', dạng '<booking_id>/<file>.jpg'. */
+  photos: string[]
+  packages_delivered: number | null
+  damage_note: string | null
+  signature_path: string | null
+  status: PodStatus
+  submitted_at: string
+  responded_by: string | null
+  responded_at: string | null
+  response_note: string | null
+}
+
+const POD_BUCKET = 'pod-documents'
+
+/** Mọi POD của chuyến, mới nhất trước (RLS: chỉ hai phía của booking). */
+export async function listPods(bookingId: string): Promise<PodRecord[]> {
+  return query<PodRecord[]>(() =>
+    sb().from('pod_records').select('*').eq('booking_id', bookingId).order('submitted_at', { ascending: false }),
+  )
+}
+
+/** Upload một ảnh POD đã nén (blob JPEG) — trả đường dẫn để ghi vào pod_records. */
+export async function uploadPodPhoto(bookingId: string, blob: Blob): Promise<string> {
+  const path = `${bookingId}/${crypto.randomUUID()}.jpg`
+  const { error } = await sb().storage.from(POD_BUCKET).upload(path, blob, { contentType: 'image/jpeg', upsert: false })
+  if (error) throw error
+  return path
+}
+
+/** Signed URL cho ảnh POD (hết hạn 1 giờ); path không ký được thì vắng trong map. */
+export async function podPhotoUrls(paths: string[]): Promise<Map<string, string>> {
+  const map = new Map<string, string>()
+  if (paths.length === 0) return map
+  const { data, error } = await sb().storage.from(POD_BUCKET).createSignedUrls(paths, 3600)
+  if (error) throw error
+  for (const d of data ?? []) if (d.path && d.signedUrl) map.set(d.path, d.signedUrl)
+  return map
+}
+
+export interface SubmitPodInput {
+  bookingId: string
+  receiverName: string
+  photos: string[]
+  packagesDelivered?: number | null
+  damageNote?: string | null
+}
+
+/** Nhà xe/tài xế nộp POD — chuyến sang DELIVERED (xem guard trong RPC). */
+export async function submitPod(i: SubmitPodInput): Promise<PodRecord> {
+  return rpc<PodRecord>('freight_acct_submit_pod', {
+    p_booking_id: i.bookingId,
+    p_receiver_name: i.receiverName,
+    p_photos: i.photos,
+    p_packages_delivered: i.packagesDelivered ?? null,
+    p_damage_note: i.damageNote ?? null,
+  })
+}
+
+/** Chủ hàng xác nhận POD đang chờ — chuyến sang POD_CONFIRMED. */
+export async function confirmPod(bookingId: string): Promise<PodRecord> {
+  return rpc<PodRecord>('freight_acct_confirm_pod', { p_booking_id: bookingId })
+}
+
+/** Chủ hàng phản hồi POD (bắt buộc lý do) — chuyến sang DISPUTED, nhà xe nộp lại. */
+export async function rejectPod(bookingId: string, note: string): Promise<PodRecord> {
+  return rpc<PodRecord>('freight_acct_reject_pod', { p_booking_id: bookingId, p_note: note })
+}
+
+/**
+ * Hoàn thành chuyến qua cổng T3 (guard POD/cước nằm trong RPC).
+ * advanceBookingAcct cũng uỷ thác sang đây khi to = 'COMPLETED'.
+ */
+export async function completeBooking(bookingId: string, note: string | null): Promise<AcctBooking> {
+  return rpc<AcctBooking>('freight_acct_complete_booking', { p_booking_id: bookingId, p_note: note })
+}
+
+// ----- T3: link tracking công khai -----
+
+export interface TrackingLink {
+  token: string
+  expires_at: string
+}
+
+/** Tạo link tracking (tái tạo = link cũ chết ngay); hạn 30 ngày. */
+export async function createTrackingLink(bookingId: string): Promise<TrackingLink> {
+  return rpc<TrackingLink>('freight_acct_create_tracking_link', { p_booking_id: bookingId })
+}
+
+/** Thu hồi link tracking của chuyến. */
+export async function revokeTrackingLink(bookingId: string): Promise<AcctBooking> {
+  return rpc<AcctBooking>('freight_acct_revoke_tracking_link', { p_booking_id: bookingId })
+}
+
+/** Dựng URL công khai của link tracking từ origin hiện tại (không hardcode domain/base). */
+export function trackingUrl(token: string): string {
+  return `${window.location.origin}${window.location.pathname}#/track/${token}`
+}
+
+// ----- T3: ghi nhận cước (freight_records) -----
+
+export interface FreightRecordRow {
+  id: string
+  booking_id: string
+  price_agreed: number | null
+  extra_fees: ExtraFee[]
+  final_amount: number
+  payment_status: PaymentStatus
+  marked_paid_by: string | null
+  marked_paid_at: string | null
+  confirmed_by: string | null
+  confirmed_at: string | null
+  note: string | null
+  created_at: string
+  updated_at: string
+}
+
+export type { ExtraFee }
+
+/** Đọc ghi nhận cước hiện có (chưa mở thì null — khác getOrCreate là không tạo mới). */
+export async function getFreightRecord(bookingId: string): Promise<FreightRecordRow | null> {
+  const rows = await query<FreightRecordRow[]>(() => sb().from('freight_records').select('*').eq('booking_id', bookingId))
+  return rows[0] ?? null
+}
+
+/** Mở ghi nhận cước (tạo với giá chốt snapshot từ booking) hoặc lấy bản đã có. */
+export async function getOrCreateFreightRecord(bookingId: string): Promise<FreightRecordRow> {
+  return rpc<FreightRecordRow>('freight_acct_get_or_create_freight_record', { p_booking_id: bookingId })
+}
+
+/** Một phía đề xuất phụ phí — chỉ vào tổng khi phía còn lại xác nhận. */
+export async function proposeExtraFee(bookingId: string, label: string, amount: number): Promise<FreightRecordRow> {
+  return rpc<FreightRecordRow>('freight_acct_propose_extra_fee', { p_booking_id: bookingId, p_label: label, p_amount: amount })
+}
+
+/** Phía còn lại xác nhận khoản phụ phí ở vị trí index (0-based theo mảng extra_fees). */
+export async function confirmExtraFee(bookingId: string, feeIndex: number): Promise<FreightRecordRow> {
+  return rpc<FreightRecordRow>('freight_acct_confirm_extra_fee', { p_booking_id: bookingId, p_fee_index: feeIndex })
+}
+
+/** Phía đề xuất rút khoản phụ phí của mình (chỉ khi chưa được xác nhận). */
+export async function removeExtraFee(bookingId: string, feeIndex: number): Promise<FreightRecordRow> {
+  return rpc<FreightRecordRow>('freight_acct_remove_extra_fee', { p_booking_id: bookingId, p_fee_index: feeIndex })
+}
+
+/** Một phía đánh dấu đã thanh toán ngoài app (phía còn lại xác nhận riêng). */
+export async function markPaid(bookingId: string): Promise<FreightRecordRow> {
+  return rpc<FreightRecordRow>('freight_acct_mark_paid', { p_booking_id: bookingId })
+}
+
+/** Phía còn lại xác nhận việc thanh toán ngoài app. */
+export async function confirmPayment(bookingId: string): Promise<FreightRecordRow> {
+  return rpc<FreightRecordRow>('freight_acct_confirm_payment', { p_booking_id: bookingId })
+}
+
+/** Một phía gắn cờ tranh chấp cước — chặn hoàn thành chuyến tới khi hai phía chốt lại. */
+export async function disputeRecord(bookingId: string, note: string): Promise<FreightRecordRow> {
+  return rpc<FreightRecordRow>('freight_acct_dispute_record', { p_booking_id: bookingId, p_note: note })
 }
