@@ -33,8 +33,17 @@ export const TONE_CLASSES: Record<BookingStatusTone, string> = {
   gray: 'bg-slate-200 text-slate-600',
 }
 
-/** Hộp thẻ chuẩn của Sàn (UI-5): trắng, viền slate-200, bo 12px, bóng rất nhẹ, đệm 16px. */
-export const CARD_CLASS = 'rounded-xl border border-slate-200 bg-white p-4 shadow-sm'
+/** Hộp thẻ chuẩn của Sàn: trắng, viền #DCE5DE, bo 12px, bóng rất nhẹ, đệm 16px (UI-7: viền theo mockup). */
+export const CARD_CLASS = 'rounded-xl border border-[#DCE5DE] bg-white p-4 shadow-sm'
+
+/**
+ * Class đè màu cho nút primary của freight (UI-7): xanh lá mockup
+ * #367858 / hover #2C6247. Button dùng chung nhận className và nối
+ * SAU class theo kind nên bộ class này thắng bg-brand-600 trong cùng
+ * lượt render; ngoài ra vùng .vantai-scope còn đổi biến --color-brand-*
+ * sang hệ xanh lá (xem app-shell/vantai.css) — hai lớp cùng về một màu.
+ */
+export const GREEN_BTN = 'border-transparent bg-[#367858] text-white hover:bg-[#2C6247]'
 
 /** Chip trạng thái chuyến CÓ MÀU — thay chip xám đồng loạt của bản cũ. */
 export function BookingStatusChip({ status }: { status: BookingStatus }) {
@@ -71,25 +80,65 @@ export function MinePill() {
 }
 
 /**
- * Avatar chữ cái đầu trên thẻ feed (UI-5): vòng tròn 32px. Màu luân
- * phiên xanh dương / xanh lá theo hash đơn giản của tên (tổng mã ký
- * tự) — cùng một đơn vị luôn cùng một màu ở mọi thẻ.
+ * Avatar chữ cái đầu trên thẻ feed. UI-7 (theo mockup): nền ĐẶC luân
+ * phiên 4 màu theo hash đơn giản của tên (tổng mã ký tự) — xanh lá
+ * #367858 / xanh dương #2F6DB3 / vàng nâu #B7791F / tím #6D5BD0 — chữ
+ * trắng bold; cùng một đơn vị luôn cùng một màu ở mọi thẻ. Cỡ: small
+ * 28px (dòng đối tác trên thẻ chuyến), mặc định 32px, large 40px (đầu
+ * thẻ feed).
  */
-export function FeedAvatar({ name, small = false }: { name: string; small?: boolean }) {
+const AVATAR_TONES = ['bg-[#367858]', 'bg-[#2F6DB3]', 'bg-[#B7791F]', 'bg-[#6D5BD0]'] as const
+
+export function FeedAvatar({
+  name,
+  small = false,
+  large = false,
+}: {
+  name: string
+  small?: boolean
+  large?: boolean
+}) {
   const trimmed = name.trim()
   let hash = 0
   for (let i = 0; i < trimmed.length; i++) hash += trimmed.charCodeAt(i)
-  const tone = hash % 2 === 0 ? 'bg-blue-100 text-blue-700' : 'bg-green-100 text-green-700'
+  const tone = AVATAR_TONES[hash % AVATAR_TONES.length]
   return (
     <span
       aria-hidden
-      className={`flex flex-none items-center justify-center rounded-full font-bold ${tone} ${
-        small ? 'h-7 w-7 text-[11px]' : 'h-8 w-8 text-[13px]'
+      className={`flex flex-none items-center justify-center rounded-full font-bold text-white ${tone} ${
+        small ? 'h-7 w-7 text-[11px]' : large ? 'h-10 w-10 text-[15px]' : 'h-8 w-8 text-[13px]'
       }`}
     >
       {trimmed.charAt(0).toUpperCase() || '?'}
     </span>
   )
+}
+
+/**
+ * Dòng tuyến kiểu mockup (UI-7): "📍 {đi} → 📍 {đến}" — phía nào trống
+ * thì bỏ cả 📍 lẫn phía đó (như formatRouteLine); cả hai trống ->
+ * "Chưa rõ tuyến". Nhận hai phía ĐÃ rút gọn (tỉnh hoặc địa chỉ).
+ */
+export function RoutePins({ from, to }: { from: string | null | undefined; to: string | null | undefined }) {
+  const f = from?.trim() ?? ''
+  const t = to?.trim() ?? ''
+  if (f && t)
+    return (
+      <>
+        📍 {f} <span aria-hidden>→</span> 📍 {t}
+      </>
+    )
+  if (f) return <>📍 {f}</>
+  if (t) return <>📍 {t}</>
+  return <>Chưa rõ tuyến</>
+}
+
+/** Khối lượng rút gọn kiểu mockup: >= 1000 kg -> tấn ("8 tấn", "2,5 tấn"); dưới -> kg. */
+export function fmtWeight(kg: number | null | undefined): string {
+  if (kg == null) return '—'
+  const fmt = new Intl.NumberFormat('vi-VN')
+  if (kg >= 1000) return `${fmt.format(kg / 1000)} tấn`
+  return `${fmt.format(kg)} kg`
 }
 
 // ----- Thanh tiến trình 6 mốc của chuyến (UI-5, theo mockup) -----
@@ -99,21 +148,23 @@ const PROGRESS_SHORT = ['Chốt', 'Lấy hàng', 'Đang giao', 'Đến nơi', 'P
 
 /**
  * Thanh tiến trình trạng thái chuyến: 6 chấm nối bằng đường 2px.
- * Mốc đã qua = xanh dương (mốc Hoàn thành khi COMPLETED = xanh lá);
- * mốc đang dở = vòng viền; chưa tới = xám. DISPUTED dùng đỏ cho phần
- * đã qua; CANCELLED/DECLINED xám toàn bộ. Bản `full` (trang chi tiết)
- * có nhãn rút gọn 11px dưới từng chấm; bản mini (thẻ gọn) chỉ chấm +
- * đường + nhãn trạng thái hiện tại bên phải.
+ * Mốc đã qua = xanh lá #367858 (UI-7, đơn sắc như mockup); mốc đang
+ * dở = vòng viền; chưa tới = xám. DISPUTED dùng đỏ cho phần đã qua;
+ * CANCELLED/DECLINED xám toàn bộ. Bản `full` (trang chi tiết) có nhãn
+ * rút gọn 11px dưới từng chấm; bản mini (thẻ gọn) chỉ chấm + đường +
+ * nhãn trạng thái hiện tại bên phải.
  */
 export function BookingProgress({ status, full = false }: { status: BookingStatus; full?: boolean }) {
   const step = bookingProgressStep(status)
   const dead = status === 'CANCELLED' || status === 'DECLINED'
   const disputed = status === 'DISPUTED'
-  const doneColor = disputed ? 'bg-red-500' : 'bg-blue-600'
-  const ringColor = disputed ? 'border-red-500' : 'border-blue-600'
+  // UI-7: mốc đã qua dùng xanh lá #367858 đơn sắc như mockup (kể cả mốc
+  // Hoàn thành khi COMPLETED); DISPUTED giữ đỏ, huỷ/từ chối giữ xám.
+  const doneColor = disputed ? 'bg-red-500' : 'bg-[#367858]'
+  const ringColor = disputed ? 'border-red-500' : 'border-[#367858]'
   const dotClass = (i: number) => {
     if (dead) return 'bg-slate-300'
-    if (i < step) return status === 'COMPLETED' && i === 5 ? 'bg-green-600' : doneColor
+    if (i < step) return doneColor
     if (i === step) return `border-2 ${ringColor} bg-white`
     return 'bg-slate-300'
   }

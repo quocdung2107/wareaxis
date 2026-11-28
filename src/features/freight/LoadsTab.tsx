@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Button, Card, Field, Notice, inputClass, useLoad } from '../../shared/ui/ui'
 import { FormDialog } from '../../shared/ui/FormDialog'
 import { confirmDialog, promptText } from '../../shared/ui/Dialog'
@@ -44,7 +44,14 @@ import {
   type VehiclePostFeedRow,
 } from '../../shared/supabase/freightAccount'
 import { listGroupOrders, listMyGroups, type GroupOrderLite } from '../../shared/supabase/freight'
-import { LOAD_VISIBILITY_LABELS, isLoadOpen, validateLoadInput, type LoadVisibility } from '../../domain/freight/load'
+import {
+  LOAD_VISIBILITY_LABELS,
+  formatPickupShort,
+  isLoadOpen,
+  validateLoadInput,
+  type LoadVisibility,
+} from '../../domain/freight/load'
+import { regionOfProvince, type ProvinceRegion } from '../../domain/freight/provinceRegion'
 import {
   BID_CLOSED_REASON_LABELS,
   BID_STATUS_LABELS,
@@ -64,16 +71,19 @@ import {
   sortVehicleFeed,
   validateVehiclePostInput,
 } from '../../domain/freight/vehiclePost'
-import { loadMatchesRoutes, postMatchesLoads } from '../../domain/freight/routeMatch'
+import { loadMatchesRoutes, normalizeProvince, postMatchesLoads } from '../../domain/freight/routeMatch'
 import {
   CARD_CLASS,
   FeedAvatar,
+  GREEN_BTN,
   LoadStatusChip,
   MinePill,
+  RoutePins,
   SelfDeclaredNote,
   TONE_CLASSES,
   fmtDateTime,
   fmtMoney,
+  fmtWeight,
   isoToLocal,
   localToIso,
   numOrNull,
@@ -102,21 +112,136 @@ function BidStatusPill({ status }: { status: BidStatus }) {
   )
 }
 
+// ----- UI-7: tìm kiếm + lọc miền dùng chung cho cả 2 feed -----
+
+type RegionFilter = ProvinceRegion | 'ALL'
+
+const REGION_PILLS: { id: RegionFilter; label: string }[] = [
+  { id: 'ALL', label: 'Tất cả' },
+  { id: 'BAC', label: 'Miền Bắc' },
+  { id: 'TRUNG', label: 'Miền Trung' },
+  { id: 'NAM', label: 'Miền Nam' },
+]
+
+/** Chuỗi tìm khớp (đã normalize như routeMatch) với ÍT NHẤT MỘT trường. */
+function matchesQuery(query: string, fields: readonly (string | null | undefined)[]): boolean {
+  const q = normalizeProvince(query)
+  if (!q) return true
+  return fields.some((f) => normalizeProvince(f).includes(q))
+}
+
+/** Một bài khớp miền nếu tỉnh đi HOẶC tỉnh đến thuộc miền đó. */
+function matchesRegion(
+  region: RegionFilter,
+  from: string | null | undefined,
+  to: string | null | undefined,
+): boolean {
+  return region === 'ALL' || regionOfProvince(from) === region || regionOfProvince(to) === region
+}
+
+/** Hàng điều khiển kiểu mockup: [ô tìm kiếm flex-1] [4 pill miền]. */
+function FeedFilterBar({
+  query,
+  onQuery,
+  region,
+  onRegion,
+}: {
+  query: string
+  onQuery: (v: string) => void
+  region: RegionFilter
+  onRegion: (r: RegionFilter) => void
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <div className="relative min-w-52 flex-1">
+        <span aria-hidden className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-slate-400">
+          🔍
+        </span>
+        <input
+          className={`${inputClass} pl-10`}
+          value={query}
+          onChange={(e) => onQuery(e.target.value)}
+          placeholder="Tìm theo tuyến đường, loại hàng, loại xe..."
+          aria-label="Tìm trong bảng tin"
+        />
+      </div>
+      <div className="flex flex-wrap gap-1.5" role="group" aria-label="Lọc theo miền">
+        {REGION_PILLS.map((p) => (
+          <button
+            key={p.id}
+            type="button"
+            aria-pressed={region === p.id}
+            onClick={() => onRegion(p.id)}
+            className={`min-h-9 rounded-full px-3.5 text-sm ${
+              region === p.id
+                ? 'bg-[#1A1A1A] font-semibold text-white'
+                : 'border border-[#DCE5DE] bg-white text-slate-600 hover:text-slate-800'
+            }`}
+          >
+            {p.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  )
+}
+
+/** Ô meta trên thẻ feed kiểu mockup: nhãn 10.5px uppercase mờ + giá trị 13.5px semibold. */
+function MetaCell({ label, value }: { label: string; value: ReactNode }) {
+  return (
+    <div className="min-w-0">
+      <p className="text-[10.5px] font-semibold tracking-wide text-[#8A978E] uppercase">{label}</p>
+      <p className="mt-0.5 truncate text-[13.5px] font-semibold text-[#1A2B21]">{value}</p>
+    </div>
+  )
+}
+
+/** Giá ở hàng cuối thẻ feed kiểu mockup: số 17px extrabold xanh lá + "/ chuyến". */
+function FeedPrice({ price }: { price: number | null | undefined }) {
+  if (price == null) return <span className="text-[13px] text-slate-500">Chờ chào giá</span>
+  return (
+    <span>
+      <span className="text-[17px] font-extrabold text-[#367858]">
+        {new Intl.NumberFormat('vi-VN').format(price)}đ
+      </span>{' '}
+      <span className="text-[13px] text-slate-500">/ chuyến</span>
+    </span>
+  )
+}
+
 export default function LoadsTab({
   ctx,
   entity,
   onGoBookings,
+  postSignal = 0,
+  onCounts,
 }: {
   ctx: FreightCtx
   entity: FreightEntity
   onGoBookings?: () => void
+  /** UI-7: tín hiệu tăng dần từ nút "+ Đăng tin mới" (FreightPage) để mở dialog đăng tải. */
+  postSignal?: number
+  /** UI-7: báo số tin của feed lên thẻ chọn bảng tin ở FreightPage. */
+  onCounts?: (n: number) => void
 }) {
   const [createOpen, setCreateOpen] = useState(false)
   const [fromFilter, setFromFilter] = useState('')
   const [toFilter, setToFilter] = useState('')
+  // UI-7: tìm kiếm + lọc miền (lọc CÙNG LÚC với lọc tỉnh và ⚡ khớp tuyến).
+  const [query, setQuery] = useState('')
+  const [region, setRegion] = useState<RegionFilter>('ALL')
   // UI-4: lọc nhanh "⚡ Khớp tuyến của tôi" (phía Nhà xe) — mặc định TẮT,
   // tắt thì feed giữ nguyên như trước.
   const [routeMatchOn, setRouteMatchOn] = useState(false)
+  // UI-7: mở dialog khi postSignal ĐỔI so với lúc mount (tránh tự mở
+  // lại khi component remount vì đổi thực thể với signal cũ > 0).
+  const seenPostSignal = useRef(postSignal)
+  useEffect(() => {
+    if (postSignal !== seenPostSignal.current) {
+      seenPostSignal.current = postSignal
+      setCreateOpen(true)
+    }
+  }, [postSignal])
   // Quét hết hạn cơ hội phía server (đóng bid/tải quá hạn) — lỗi bỏ qua,
   // dữ liệu vẫn đúng nhờ đóng lười trong từng RPC.
   useEffect(() => {
@@ -148,6 +273,15 @@ export default function LoadsTab({
       ),
     [ctx.me],
   )
+  // UI-7: báo số tin (độ dài feed đầy đủ, chưa lọc) lên FreightPage.
+  const reportedCount = useRef<number | null>(null)
+  useEffect(() => {
+    const n = data.data?.discover.length
+    if (n != null && reportedCount.current !== n) {
+      reportedCount.current = n
+      onCounts?.(n)
+    }
+  }, [data.data, onCounts])
   if (data.error) return <Notice kind="error">{data.error}</Notice>
   if (!data.data) return <p className="text-slate-600">Đang tải…</p>
   const { myLoads, discover, carriers, links, warehouses, visibleBids, myVehicles, myDrivers, myRoutes, reviews } = data.data
@@ -156,7 +290,10 @@ export default function LoadsTab({
   const filtered = others.filter(
     (l) =>
       (!fromFilter || (l.pickup_province ?? '').toLowerCase().includes(fromFilter.toLowerCase())) &&
-      (!toFilter || (l.delivery_province ?? '').toLowerCase().includes(toFilter.toLowerCase())),
+      (!toFilter || (l.delivery_province ?? '').toLowerCase().includes(toFilter.toLowerCase())) &&
+      // UI-7: tìm kiếm + miền lọc GIAO (AND) với lọc tỉnh hiện có.
+      matchesRegion(region, l.pickup_province, l.delivery_province) &&
+      matchesQuery(query, [l.pickup_province, l.delivery_province, l.goods_desc, l.vehicle_type_required, l.poster_display_name]),
   )
   // UI-4: chỉ các tuyến ĐANG BẬT (active) mới dùng để khớp — tuyến đã
   // tắt trong Hồ sơ coi như không khai. Toggle chỉ áp khi đang ở vai
@@ -191,20 +328,20 @@ export default function LoadsTab({
       {/* FEED CỘNG ĐỒNG LÀM TRUNG TÂM (UI v2): bảng tin tải đang chờ xe
           hiện trước; phần "của tôi" theo thực thể nằm bên dưới. */}
       <section className="space-y-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <h3 className="text-lg font-semibold">🔍 Tìm xe — tải đang chờ xe</h3>
-          {entity === 'SHIPPER' && (
+        {entity === 'SHIPPER' && (
+          <div className="flex flex-wrap items-center gap-2">
             <span className="ml-auto">
-              <Button kind="primary" onClick={() => setCreateOpen(true)}>+ Đăng tải</Button>
+              <Button kind="primary" className={GREEN_BTN} onClick={() => setCreateOpen(true)}>+ Đăng tải</Button>
             </span>
-          )}
-        </div>
+          </div>
+        )}
         <SelfDeclaredNote />
         <p className="text-slate-600">
           Danh sách rút gọn trước khi chốt: chỉ thấy tỉnh đi/đến và khung giờ. Địa chỉ chi tiết và số điện thoại chỉ
           hiện sau khi hai bên chốt chuyến. Tải mở chào giá thì nhà xe đặt giá trực tiếp; các tải còn lại chờ chủ
           hàng chỉ định.
         </p>
+        <FeedFilterBar query={query} onQuery={setQuery} region={region} onRegion={setRegion} />
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Lọc tỉnh lấy">
             <input className={inputClass} value={fromFilter} onChange={(e) => setFromFilter(e.target.value)} />
@@ -222,7 +359,7 @@ export default function LoadsTab({
               aria-pressed={routeMatchOn}
               className={`inline-flex min-h-11 items-center justify-center rounded-lg px-4 py-2 text-base disabled:opacity-50 ${
                 routeMatchOn
-                  ? 'border border-blue-600 bg-blue-50 font-semibold text-blue-700'
+                  ? 'border border-[#367858] bg-[#E5F1EA] font-semibold text-[#2C6247]'
                   : 'border border-slate-300 bg-white text-slate-700'
               }`}
             >
@@ -281,7 +418,7 @@ export default function LoadsTab({
       </section>
 
       {entity === 'SHIPPER' && (
-        <Card className="space-y-3 border border-slate-200">
+        <Card className="space-y-3 border border-[#DCE5DE]">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-lg font-semibold">Tải của tôi</h3>
             {totalPendingOnMine > 0 && (
@@ -353,7 +490,7 @@ function BidAction({
           đến {fmtDateTime(existingBid.expires_at)}
         </p>
       )}
-      <Button onClick={() => setOpen(true)}>{live ? 'Sửa chào giá' : 'Đặt giá'}</Button>
+      <Button kind="primary" className={GREEN_BTN} onClick={() => setOpen(true)}>{live ? 'Sửa chào giá' : 'Chào giá'}</Button>
       {open && (
         <BidDialog
           load={load}
@@ -511,7 +648,7 @@ function MyBidsCard({
   }
 
   return (
-    <Card className="space-y-3 border border-slate-200">
+    <Card className="space-y-3 border border-[#DCE5DE]">
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="text-lg font-semibold">Chào giá của tôi</h3>
         {acceptedCount > 0 && (
@@ -963,9 +1100,9 @@ function MyLoadCard({
   }
 
   return (
-    <div className={`space-y-1.5 ${CARD_CLASS}`}>
+    <div className={`space-y-2.5 ${CARD_CLASS}`}>
       <div className="flex flex-wrap items-center gap-2">
-        <span className="font-semibold">{load.code}</span>
+        <span className="text-[15px] font-bold text-[#1A2B21]">{load.code}</span>
         <MinePill />
         <LoadStatusChip status={load.status} />
         {pendingBids > 0 && (
@@ -973,29 +1110,38 @@ function MyLoadCard({
             {pendingBids} chào giá chờ chốt
           </span>
         )}
-        <span className="ml-auto text-sm text-slate-400">
-          {LOAD_VISIBILITY_LABELS[load.visibility]}
-          {load.open_for_bids ? ' · Đang mở chào giá' : ''}
-        </span>
+        <span className="ml-auto text-xs text-slate-400">{formatPostedAgo(load.created_at)}</span>
       </div>
-      <p className="text-[15.5px] font-semibold text-slate-800">
-        {load.pickup_province ?? load.pickup_address ?? '—'} → {load.delivery_province ?? load.delivery_address ?? '—'}
+      <p className="text-[15px] font-semibold text-[#1A2B21]">
+        <RoutePins
+          from={load.pickup_province ?? load.pickup_address}
+          to={load.delivery_province ?? load.delivery_address}
+        />
       </p>
-      <p className="text-slate-600">
-        {load.goods_desc}
-        {load.weight_kg ? ` · ${load.weight_kg} kg` : ''}
-        {load.packages ? ` · ${load.packages} kiện` : ''}
-        {load.pickup_window_from ? ` · Lấy từ ${fmtDateTime(load.pickup_window_from)}` : ''}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <MetaCell label="Hàng hoá" value={load.goods_desc} />
+        <MetaCell
+          label="Trọng lượng"
+          value={load.weight_kg ? fmtWeight(load.weight_kg) : load.packages ? `${load.packages} kiện` : '—'}
+        />
+        <MetaCell label="Xe cần" value={load.vehicle_type_required ?? '—'} />
+        <MetaCell label="Lấy hàng" value={formatPickupShort(load.pickup_window_from, new Date())} />
+      </div>
+      <p className="text-xs text-slate-500">
+        {LOAD_VISIBILITY_LABELS[load.visibility]}
+        {load.open_for_bids ? ' · Đang mở chào giá' : ''}
         {load.expires_at ? ` · Đăng đến ${fmtDateTime(load.expires_at)}` : ''}
         {load.order_id ? ' · Có gắn đơn trong group' : ''}
       </p>
       {err && <Notice kind="error">{err}</Notice>}
-      <div className="flex flex-wrap items-center gap-2 pt-1">
-        {load.asking_price != null && (
-          <span className="font-bold text-green-700">Giá mong muốn: {fmtMoney(load.asking_price)}</span>
-        )}
+      <div className="flex flex-wrap items-end gap-2 border-t border-slate-100 pt-2.5">
+        <FeedPrice price={load.asking_price} />
         <span className="ml-auto flex flex-wrap gap-2">
-          {open && <Button onClick={() => setAssignOpen(true)}>Chỉ định nhà xe</Button>}
+          {open && (
+            <Button kind="primary" className={GREEN_BTN} onClick={() => setAssignOpen(true)}>
+              Chỉ định nhà xe
+            </Button>
+          )}
           {(pendingBids > 0 || (open && load.open_for_bids)) && (
             <Button kind="secondary" onClick={() => setBidsOpen(true)}>Xem chào giá{pendingBids > 0 ? ` (${pendingBids})` : ''}</Button>
           )}
@@ -1142,6 +1288,7 @@ function LoadBidsDialog({
           {onGoBookings && (
             <Button
               kind="primary"
+              className={GREEN_BTN}
               onClick={() => {
                 onClose()
                 onGoBookings()
@@ -1355,17 +1502,20 @@ function ShareDialog({ load, onClose, onDone }: { load: AcctLoad; onClose: () =>
         )
       })}
       <div className="flex justify-end">
-        <Button kind="primary" onClick={onDone}>Xong</Button>
+        <Button kind="primary" className={GREEN_BTN} onClick={onDone}>Xong</Button>
       </div>
     </FormDialog>
   )
 }
 
 /**
- * Thẻ bài đăng tải trên feed (UI v2, kiểu mạng xã hội): avatar chữ cái
- * đầu + tên đơn vị + sao tham khảo; tuyến; hàng/xe cần/cửa sổ giờ; giá
- * mong muốn; thời gian đăng. Thông tin rút gọn như discover — SĐT/địa
- * chỉ chi tiết chỉ hiện sau khi chốt chuyến.
+ * Thẻ bài đăng tải trên feed — anatomy mockup (UI-7): hàng đầu avatar
+ * 40px + tên đơn vị bold + dòng phụ (vai · pill "Thông tin tự khai" ·
+ * sao tham khảo), giờ đăng tương đối bên phải; tuyến 📍; lưới meta 4
+ * ô (Hàng hoá / Trọng lượng / Xe cần / Lấy hàng); hàng cuối giá xanh
+ * lá + hành động. Thông tin rút gọn như discover — SĐT/địa chỉ chi
+ * tiết chỉ hiện sau khi chốt chuyến. (Discover không có trường ghi
+ * chú nên thẻ tải không có dải ghi chú như thẻ xe trống.)
  */
 function DiscoverRow({
   load,
@@ -1380,50 +1530,52 @@ function DiscoverRow({
   children?: ReactNode
 }) {
   const posterName = load.poster_display_name ?? '—'
+  const hasRating = !!rating && rating !== 'Chưa có đánh giá'
   return (
-    <div className={`space-y-1.5 ${CARD_CLASS}`}>
-      <div className="flex flex-wrap items-center gap-2">
-        <FeedAvatar name={posterName} />
-        <span className="font-semibold">{posterName}</span>
-        {rating &&
-          (rating === 'Chưa có đánh giá' ? (
-            <span className="text-slate-500">{rating}</span>
-          ) : (
-            <span className="font-semibold text-amber-600">{rating}</span>
-          ))}
-        <span className="ml-auto text-sm text-slate-400">Đăng {fmtDateTime(load.created_at)}</span>
+    <div className={`space-y-2.5 ${CARD_CLASS}`}>
+      <div className="flex items-start gap-2.5">
+        <FeedAvatar name={posterName} large />
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-[15px] font-bold text-[#1A2B21]">{posterName}</p>
+          <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-[#5B6B60]">
+            <span>Chủ hàng</span>
+            <span aria-hidden>·</span>
+            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-500">Thông tin tự khai</span>
+            {hasRating && <span className="font-semibold text-amber-600">{rating}</span>}
+          </p>
+        </div>
+        <span className="flex-none text-xs text-slate-400">{formatPostedAgo(load.created_at)}</span>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-[15.5px] font-semibold text-slate-800">
-          {load.pickup_province ?? '—'} → {load.delivery_province ?? '—'}
+        <span className="text-[15px] font-semibold text-[#1A2B21]">
+          <RoutePins from={load.pickup_province} to={load.delivery_province} />
         </span>
         <span className="ml-auto">
           <LoadStatusChip status={load.status} />
         </span>
       </div>
-      <p className="text-slate-600">
-        <span className="font-medium text-slate-800">{load.code}</span> · {load.goods_desc}
-        {load.weight_kg ? ` · ${load.weight_kg} kg` : ''}
-        {load.packages ? ` · ${load.packages} kiện` : ''}
-        {load.vehicle_type_required ? ` · Cần xe: ${load.vehicle_type_required}` : ''}
-        <br />
-        {LOAD_VISIBILITY_LABELS[load.visibility]}
-        {load.pickup_window_from ? ` · Lấy từ ${fmtDateTime(load.pickup_window_from)}` : ''}
-        {load.expires_at ? ` · Đăng đến ${fmtDateTime(load.expires_at)}` : ''}
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <MetaCell label="Hàng hoá" value={load.goods_desc} />
+        <MetaCell
+          label="Trọng lượng"
+          value={load.weight_kg ? fmtWeight(load.weight_kg) : load.packages ? `${load.packages} kiện` : '—'}
+        />
+        <MetaCell label="Xe cần" value={load.vehicle_type_required ?? '—'} />
+        <MetaCell label="Lấy hàng" value={formatPickupShort(load.pickup_window_from, new Date())} />
+      </div>
+      <p className="text-xs text-slate-500">
+        <span className="font-medium text-slate-600">{load.code}</span> · {LOAD_VISIBILITY_LABELS[load.visibility]}
         {load.open_for_bids ? ' · Đang mở chào giá' : ''}
-        {directedToMe && <span className="font-medium text-blue-700"> · Được chỉ định cho bạn</span>}
+        {load.expires_at ? ` · Đăng đến ${fmtDateTime(load.expires_at)}` : ''}
+        {directedToMe && <span className="font-medium text-[#2C6247]"> · Được chỉ định cho bạn</span>}
       </p>
       {directedToMe && (
         <p className="text-slate-500">Nếu chủ hàng đã gửi chỉ định, chuyến chờ xác nhận nằm ở mục “Chuyến của tôi”.</p>
       )}
-      {(load.asking_price != null || children) && (
-        <div className="flex flex-wrap items-center gap-2 pt-1">
-          {load.asking_price != null && (
-            <span className="font-bold text-green-700">Giá mong muốn: {fmtMoney(load.asking_price)}</span>
-          )}
-          {children && <div className="ml-auto">{children}</div>}
-        </div>
-      )}
+      <div className="flex flex-wrap items-end gap-2 border-t border-slate-100 pt-2.5">
+        <FeedPrice price={load.asking_price} />
+        {children && <div className="ml-auto">{children}</div>}
+      </div>
     </div>
   )
 }
@@ -1442,20 +1594,37 @@ export function VehiclePostsTab({
   ctx,
   entity,
   onGoBookings,
+  postSignal = 0,
+  onCounts,
 }: {
   ctx: FreightCtx
   entity: FreightEntity
   onGoBookings?: () => void
+  /** UI-7: tín hiệu tăng dần từ nút "+ Đăng tin mới" (FreightPage) để mở dialog đăng xe trống. */
+  postSignal?: number
+  /** UI-7: báo số xe của feed lên thẻ chọn bảng tin ở FreightPage. */
+  onCounts?: (n: number) => void
 }) {
   const [createOpen, setCreateOpen] = useState(false)
   const [inviteFor, setInviteFor] = useState<VehiclePostFeedRow | null>(null)
   const [invited, setInvited] = useState<AcctBooking | null>(null)
   const [fromFilter, setFromFilter] = useState('')
   const [toFilter, setToFilter] = useState('')
+  // UI-7: tìm kiếm + lọc miền (lọc CÙNG LÚC với lọc tỉnh và ⚡ khớp tải).
+  const [query, setQuery] = useState('')
+  const [region, setRegion] = useState<RegionFilter>('ALL')
   // UI-4: lọc nhanh "⚡ Khớp với tải của tôi" (phía Chủ hàng) — mặc
   // định TẮT, tắt thì feed giữ nguyên như trước.
   const [loadMatchOn, setLoadMatchOn] = useState(false)
   const [err, setErr] = useState('')
+  // UI-7: mở dialog khi postSignal ĐỔI so với lúc mount (như LoadsTab).
+  const seenPostSignal = useRef(postSignal)
+  useEffect(() => {
+    if (postSignal !== seenPostSignal.current) {
+      seenPostSignal.current = postSignal
+      setCreateOpen(true)
+    }
+  }, [postSignal])
   const data = useLoad(
     () =>
       wrap(
@@ -1476,6 +1645,15 @@ export function VehiclePostsTab({
       ),
     [ctx.me],
   )
+  // UI-7: báo số xe (độ dài feed đầy đủ, chưa lọc) lên FreightPage.
+  const reportedCount = useRef<number | null>(null)
+  useEffect(() => {
+    const n = data.data?.feed.length
+    if (n != null && reportedCount.current !== n) {
+      reportedCount.current = n
+      onCounts?.(n)
+    }
+  }, [data.data, onCounts])
   if (data.error) return <Notice kind="error">{data.error}</Notice>
   if (!data.data) return <p className="text-slate-600">Đang tải…</p>
   const { feed, myPosts, myVehicles, warehouses, carriers, links, myLoads, reviews } = data.data
@@ -1483,7 +1661,10 @@ export function VehiclePostsTab({
   const filtered = sortVehicleFeed(feed).filter(
     (p) =>
       (!fromFilter || p.from_province.toLowerCase().includes(fromFilter.toLowerCase())) &&
-      (!toFilter || p.to_province.toLowerCase().includes(toFilter.toLowerCase())),
+      (!toFilter || p.to_province.toLowerCase().includes(toFilter.toLowerCase())) &&
+      // UI-7: tìm kiếm + miền lọc GIAO (AND) với lọc tỉnh hiện có.
+      matchesRegion(region, p.from_province, p.to_province) &&
+      matchesQuery(query, [p.from_province, p.to_province, p.vehicle_type, p.carrier_display_name, p.note]),
   )
   // UI-4: tải ĐANG MỞ (POSTED — đang nhận chào giá/chỉ định) của tôi để
   // khớp hành lang với bài xe trống. Toggle chỉ áp ở vai Chủ hàng khi
@@ -1509,20 +1690,20 @@ export function VehiclePostsTab({
   return (
     <div className="space-y-4">
       <section className="space-y-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <h3 className="text-lg font-semibold">🚚 Tìm hàng — xe đang chờ hàng</h3>
-          {entity === 'CARRIER' && (
+        {entity === 'CARRIER' && (
+          <div className="flex flex-wrap items-center gap-2">
             <span className="ml-auto">
-              <Button kind="primary" onClick={() => setCreateOpen(true)}>+ Đăng xe trống</Button>
+              <Button kind="primary" className={GREEN_BTN} onClick={() => setCreateOpen(true)}>+ Đăng xe trống</Button>
             </span>
-          )}
-        </div>
+          </div>
+        )}
         <SelfDeclaredNote />
         <p className="text-slate-600">
           Bảng tin rút gọn như phía Tìm xe: chỉ thấy tuyến, xe và khung giờ trống — không hiện số điện thoại. Chủ
           hàng ưng xe nào thì bấm “Mời chở chuyến”: một chuyến chờ nhà xe xác nhận được tạo ngay bằng chỉ định trực
           tiếp, chi tiết liên lạc chỉ hiện sau khi hai bên chốt chuyến.
         </p>
+        <FeedFilterBar query={query} onQuery={setQuery} region={region} onRegion={setRegion} />
         {invited && (
           <div className="space-y-2">
             <Notice>
@@ -1550,7 +1731,7 @@ export function VehiclePostsTab({
               aria-pressed={loadMatchOn}
               className={`inline-flex min-h-11 items-center justify-center rounded-lg px-4 py-2 text-base ${
                 loadMatchOn
-                  ? 'border border-blue-600 bg-blue-50 font-semibold text-blue-700'
+                  ? 'border border-[#367858] bg-[#E5F1EA] font-semibold text-[#2C6247]'
                   : 'border border-slate-300 bg-white text-slate-700'
               }`}
             >
@@ -1587,7 +1768,7 @@ export function VehiclePostsTab({
       </section>
 
       {entity === 'CARRIER' && (
-        <Card className="space-y-3 border border-slate-200">
+        <Card className="space-y-3 border border-[#DCE5DE]">
           <div className="flex flex-wrap items-center gap-2">
             <h3 className="text-lg font-semibold">Xe trống của tôi</h3>
             <span className="ml-auto">
@@ -1599,21 +1780,29 @@ export function VehiclePostsTab({
           {myPosts.map((p) => {
             const live = isPostOpen(p)
             return (
-              <div key={p.id} className="space-y-1 border-b border-slate-100 pb-3">
-                <div className="flex flex-wrap items-baseline gap-2">
-                  <span className="font-semibold">
-                    {p.from_province} → {p.to_province}
+              <div key={p.id} className={`space-y-2 ${CARD_CLASS}`}>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[15px] font-semibold text-[#1A2B21]">
+                    <RoutePins from={p.from_province} to={p.to_province} />
                   </span>
                   <span
-                    className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${TONE_CLASSES[live ? 'blue' : 'gray']}`}
+                    className={`rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                      p.status === 'CLOSED'
+                        ? TONE_CLASSES.gray
+                        : live
+                          ? 'bg-[#E5F1EA] text-[#2C6247]'
+                          : TONE_CLASSES.gray
+                    }`}
                   >
                     {p.status === 'CLOSED' ? 'Đã đóng' : live ? `Đang mở · ${formatTimeLeft(p.available_to)}` : 'Đã hết hạn'}
                   </span>
                 </div>
                 <p className="text-slate-600">
                   Trống: {fmtDateTime(p.available_from)} → {fmtDateTime(p.available_to)}
-                  {p.note ? ` · ${p.note}` : ''}
                 </p>
+                {p.note && (
+                  <p className="rounded-lg bg-[#F2F5F2] px-3 py-2 text-[13px] text-slate-600">{p.note}</p>
+                )}
                 {p.status === 'OPEN' && (
                   <Button kind="secondary" onClick={() => closePost(p)}>Đóng bài</Button>
                 )}
@@ -1661,7 +1850,7 @@ export function VehiclePostsTab({
   )
 }
 
-/** Thẻ bài đăng xe trống trên feed (kiểu mạng xã hội, đối xứng thẻ tải DiscoverRow). */
+/** Thẻ bài đăng xe trống trên feed — cùng anatomy mockup với thẻ tải (UI-7). */
 function VehiclePostCard({
   post,
   mine,
@@ -1680,55 +1869,64 @@ function VehiclePostCard({
 }) {
   const name = post.carrier_display_name ?? 'Nhà xe'
   const hasRating = rating !== 'Chưa có đánh giá'
+  const now = new Date()
   return (
-    <div className={`space-y-1.5 ${CARD_CLASS}`}>
-      <div className="flex flex-wrap items-center gap-2">
-        <FeedAvatar name={name} />
-        <span className="font-semibold">{name}</span>
-        {hasRating ? (
-          <span className="font-semibold text-amber-600">{rating}</span>
-        ) : (
-          <span className="text-slate-500">{rating}</span>
-        )}
-        {mine && <MinePill />}
-        <span className="ml-auto text-sm text-slate-400">{formatPostedAgo(post.created_at)}</span>
+    <div className={`space-y-2.5 ${CARD_CLASS}`}>
+      <div className="flex items-start gap-2.5">
+        <FeedAvatar name={name} large />
+        <div className="min-w-0 flex-1">
+          <p className="flex flex-wrap items-center gap-2">
+            <span className="truncate text-[15px] font-bold text-[#1A2B21]">{name}</span>
+            {mine && <MinePill />}
+          </p>
+          <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-[#5B6B60]">
+            <span>Nhà xe</span>
+            {!mine && (
+              <>
+                <span aria-hidden>·</span>
+                <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-500">Thông tin tự khai</span>
+              </>
+            )}
+            {hasRating && <span className="font-semibold text-amber-600">{rating}</span>}
+          </p>
+        </div>
+        <span className="flex-none text-xs text-slate-400">{formatPostedAgo(post.created_at)}</span>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-[15.5px] font-semibold text-slate-800">
-          {post.from_province} → {post.to_province}
-        </span>
-        <span className={`ml-auto rounded-full px-2.5 py-0.5 text-xs font-bold ${TONE_CLASSES.blue}`}>
+      <p className="text-[15px] font-semibold text-[#1A2B21]">
+        <RoutePins from={post.from_province} to={post.to_province} />
+      </p>
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        <MetaCell label="Loại xe" value={post.vehicle_type ?? 'Chưa gắn xe cụ thể'} />
+        <MetaCell label="Tải trọng" value={fmtWeight(post.vehicle_payload_kg)} />
+        <MetaCell label="Biển số" value={post.vehicle_plate ?? '—'} />
+        <MetaCell label="Trống từ" value={formatPickupShort(post.available_from, now)} />
+      </div>
+      <p className="text-xs text-slate-500">Trống đến {formatPickupShort(post.available_to, now)}</p>
+      {post.note && (
+        <p className="rounded-lg bg-[#F2F5F2] px-3 py-2 text-[13px] text-slate-600">{post.note}</p>
+      )}
+      <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 pt-2.5">
+        <span className="rounded-full bg-[#E5F1EA] px-2.5 py-0.5 text-xs font-bold text-[#2C6247]">
           {formatTimeLeft(post.available_to)}
         </span>
-      </div>
-      <p className="text-slate-600">
-        {post.vehicle_type ? `Xe: ${post.vehicle_type}` : 'Chưa gắn xe cụ thể — chốt xe khi xác nhận chuyến'}
-        {post.vehicle_payload_kg ? ` · Tải trọng ${post.vehicle_payload_kg} kg` : ''}
-        {post.vehicle_plate ? ` · Biển số ${post.vehicle_plate}` : ''}
-      </p>
-      <p className="text-slate-600">
-        Trống: {fmtDateTime(post.available_from)} → {fmtDateTime(post.available_to)}
-        {post.note ? ` · ${post.note}` : ''}
-      </p>
-      {mine ? (
-        <p className="text-slate-500">
-          {entity === 'CARRIER'
-            ? 'Bài của bạn — đóng bài ở mục “Xe trống của tôi” bên dưới.'
-            : 'Đây là bài phía Nhà xe của chính tài khoản bạn nên không tự mời chở được — tự vận chuyển đi đường chỉ định trực tiếp khi đăng tải.'}
-        </p>
-      ) : entity === 'SHIPPER' ? (
-        <div className="flex flex-wrap gap-2 pt-1">
-          <span className="ml-auto">
-            <Button kind="primary" onClick={onInvite}>Mời chở chuyến</Button>
+        {mine ? (
+          <span className="ml-auto text-[13px] text-slate-500">
+            {entity === 'CARRIER'
+              ? 'Bài của bạn — đóng bài ở mục “Xe trống của tôi” bên dưới.'
+              : 'Đây là bài phía Nhà xe của chính tài khoản bạn nên không tự mời chở được — tự vận chuyển đi đường chỉ định trực tiếp khi đăng tải.'}
           </span>
-        </div>
-      ) : (
-        <p className="text-slate-500">
-          {isShipperAlso
-            ? 'Bạn đang xem với vai Nhà xe — chuyển sang vai Chủ hàng ở trên để mời chở xe này.'
-            : 'Đăng ký thêm vai trò Chủ hàng trong mục Hồ sơ & Kết nối để mời chở.'}
-        </p>
-      )}
+        ) : entity === 'SHIPPER' ? (
+          <span className="ml-auto">
+            <Button kind="primary" className={GREEN_BTN} onClick={onInvite}>Mời chở chuyến</Button>
+          </span>
+        ) : (
+          <span className="ml-auto text-[13px] text-slate-500">
+            {isShipperAlso
+              ? 'Đang xem với vai Nhà xe — chuyển vai Chủ hàng để mời chở.'
+              : 'Đăng ký thêm vai trò Chủ hàng để mời chở.'}
+          </span>
+        )}
+      </div>
     </div>
   )
 }

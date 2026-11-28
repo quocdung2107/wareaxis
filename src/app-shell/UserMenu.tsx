@@ -84,7 +84,7 @@ export default function UserMenu({
         aria-expanded={open}
         aria-label="Menu tài khoản người dùng"
         className={`flex h-11 w-11 items-center justify-center rounded-full text-lg font-bold text-white ${
-          mode === 'vantai' ? 'bg-blue-600 ring-2 ring-white/30' : 'bg-brand-600'
+          mode === 'vantai' ? 'bg-[#367858]' : 'bg-brand-600'
         }`}
       >
         {email ? email.trim().charAt(0).toUpperCase() : <Icon name="user" size={22} />}

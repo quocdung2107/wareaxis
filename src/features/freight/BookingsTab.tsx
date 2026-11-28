@@ -90,6 +90,7 @@ import {
   BookingStatusChip,
   CARD_CLASS,
   FeedAvatar,
+  GREEN_BTN,
   SelfDeclaredNote,
   TONE_CLASSES,
   fmtDate,
@@ -504,17 +505,18 @@ function BookingCompactCard({
         <span className="text-slate-500">{nextStepText(b.status, side, podStatus, stamp)}</span>
         <span className="ml-auto flex flex-wrap gap-2">
           {podPendingConfirm ? (
-            <Button kind="primary" onClick={() => onOpenDetail('docs')}>
+            <Button kind="primary" className={GREEN_BTN} onClick={() => onOpenDetail('docs')}>
               Xem &amp; xác nhận POD
             </Button>
           ) : firstAction ? (
             firstAction.to === 'COMPLETED' && completeBlock ? (
-              <Button kind="primary" disabled>
+              <Button kind="primary" className={GREEN_BTN} disabled>
                 Hoàn thành chuyến
               </Button>
             ) : (
               <Button
                 kind={firstAction.to === 'CANCELLED' || firstAction.to === 'DECLINED' ? 'danger' : 'primary'}
+                className={firstAction.to === 'CANCELLED' || firstAction.to === 'DECLINED' ? '' : GREEN_BTN}
                 disabled={busy}
                 onClick={() => act(firstAction.to)}
               >
@@ -776,6 +778,7 @@ function BookingDetail({
             <Button
               key={a.to}
               kind={a.to === 'CANCELLED' || a.to === 'DECLINED' ? 'danger' : 'primary'}
+              className={a.to === 'CANCELLED' || a.to === 'DECLINED' ? '' : GREEN_BTN}
               onClick={() => act(a.to)}
               disabled={busy || (a.to === 'COMPLETED' && !canComplete)}
             >
@@ -804,7 +807,7 @@ function BookingDetail({
             aria-pressed={tab === t.id}
             className={`-mb-[2px] border-b-2 px-3 py-2 text-[15px] ${
               tab === t.id
-                ? 'border-blue-600 font-semibold text-blue-600'
+                ? 'border-[#367858] font-semibold text-[#367858]'
                 : 'border-transparent text-slate-500 hover:text-slate-700'
             }`}
           >

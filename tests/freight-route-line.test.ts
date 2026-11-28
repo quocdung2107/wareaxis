@@ -3,7 +3,7 @@
 // phía trống hẳn thì bỏ (không in "—"); cả hai trống -> "Chưa rõ tuyến".
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { formatRouteLine } from '../src/domain/freight/load.ts'
+import { formatPickupShort, formatRouteLine } from '../src/domain/freight/load.ts'
 
 describe('formatRouteLine — dòng tuyến rút gọn', () => {
   it('cả hai phía có tỉnh: in "Tỉnh đi → Tỉnh đến"', () => {
@@ -33,5 +33,32 @@ describe('formatRouteLine — dòng tuyến rút gọn', () => {
   it('cả hai phía trống: "Chưa rõ tuyến"', () => {
     assert.equal(formatRouteLine(null, null, null, null), 'Chưa rõ tuyến')
     assert.equal(formatRouteLine('', ' ', undefined, ''), 'Chưa rõ tuyến')
+  })
+})
+
+describe('formatPickupShort — giờ lấy hàng rút gọn (UI-7)', () => {
+  // now cố định: 29/11/2026 09:30 giờ địa phương của máy chạy test.
+  const now = new Date(2026, 10, 29, 9, 30)
+  const iso = (d: Date) => d.toISOString()
+
+  it('cùng ngày -> "Hôm nay · HH:mm"', () => {
+    assert.equal(formatPickupShort(iso(new Date(2026, 10, 29, 14, 0)), now), 'Hôm nay · 14:00')
+    assert.equal(formatPickupShort(iso(new Date(2026, 10, 29, 8, 5)), now), 'Hôm nay · 08:05')
+  })
+
+  it('ngày mai -> "Ngày mai · HH:mm" (kể cả khi chỉ cách vài giờ)', () => {
+    assert.equal(formatPickupShort(iso(new Date(2026, 10, 30, 0, 15)), now), 'Ngày mai · 00:15')
+  })
+
+  it('ngày khác -> "dd/MM · HH:mm"', () => {
+    assert.equal(formatPickupShort(iso(new Date(2026, 11, 2, 14, 0)), now), '02/12 · 14:00')
+    assert.equal(formatPickupShort(iso(new Date(2026, 10, 28, 14, 0)), now), '28/11 · 14:00')
+  })
+
+  it('rỗng / không parse được -> "—"', () => {
+    assert.equal(formatPickupShort(null, now), '—')
+    assert.equal(formatPickupShort(undefined, now), '—')
+    assert.equal(formatPickupShort('', now), '—')
+    assert.equal(formatPickupShort('không-phải-ngày', now), '—')
   })
 })

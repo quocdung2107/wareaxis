@@ -38,7 +38,19 @@ function loadEntityPref(): FreightEntity | null {
   }
 }
 
-export default function FreightPage({ profileSignal = 0 }: { profileSignal?: number }) {
+export interface FreightAccountInfo {
+  name: string | null
+  entityLabel: string | null
+}
+
+export default function FreightPage({
+  profileSignal = 0,
+  onAccountInfo,
+}: {
+  profileSignal?: number
+  /** UI-7: báo tên đơn vị + vai đang chọn lên header Vận tải của App. */
+  onAccountInfo?: (info: FreightAccountInfo) => void
+}) {
   if (freightStatus() === 'unconfigured') {
     return (
       <div className="space-y-3">
@@ -55,14 +67,27 @@ export default function FreightPage({ profileSignal = 0 }: { profileSignal?: num
       </div>
     )
   }
-  return <FreightInner profileSignal={profileSignal} />
+  return <FreightInner profileSignal={profileSignal} onAccountInfo={onAccountInfo} />
 }
 
-function FreightInner({ profileSignal }: { profileSignal: number }) {
+function FreightInner({
+  profileSignal,
+  onAccountInfo,
+}: {
+  profileSignal: number
+  onAccountInfo?: (info: FreightAccountInfo) => void
+}) {
   const session = useSession()
   if (session === undefined) return <p className="text-slate-600">Đang kiểm tra đăng nhập…</p>
   if (!session) return <LoginForm />
-  return <AccountGate me={session.user.id} displayName={session.user.email ?? ''} profileSignal={profileSignal} />
+  return (
+    <AccountGate
+      me={session.user.id}
+      displayName={session.user.email ?? ''}
+      profileSignal={profileSignal}
+      onAccountInfo={onAccountInfo}
+    />
+  )
 }
 
 /**
@@ -76,10 +101,12 @@ function AccountGate({
   me,
   displayName,
   profileSignal,
+  onAccountInfo,
 }: {
   me: string
   displayName: string
   profileSignal: number
+  onAccountInfo?: (info: FreightAccountInfo) => void
 }) {
   const [view, setView] = useState<MainView>('san')
   const [sanTab, setSanTab] = useState<SanTab>('timxe')
@@ -87,6 +114,11 @@ function AccountGate({
   const [entitySel, setEntitySel] = useState<FreightEntity | null>(loadEntityPref)
   const [badgeKey, setBadgeKey] = useState(0)
   const [registerOpen, setRegisterOpen] = useState(false)
+  // UI-7: số tin/xe trên 2 thẻ chọn bảng tin (feed báo lên khi tải xong)
+  // + tín hiệu mở dialog đăng từ nút "+ Đăng tin mới" ở đầu mục Sàn.
+  const [counts, setCounts] = useState<{ loads?: number; posts?: number }>({})
+  const [loadPostSignal, setLoadPostSignal] = useState(0)
+  const [postPostSignal, setPostPostSignal] = useState(0)
   const profile = useLoad(
     () =>
       getMyAccountProfile(me).catch((e) => {
@@ -112,6 +144,14 @@ function AccountGate({
         : account.is_carrier
           ? 'CARRIER'
           : null
+
+  // UI-7: báo tên đơn vị + vai đang chọn lên khối thực thể ở header
+  // Vận tải của App (chỉ khi hai giá trị này đổi).
+  const infoName = account?.display_name ?? null
+  const infoEntityLabel = entity ? ENTITY_LABELS[entity] : null
+  useEffect(() => {
+    onAccountInfo?.({ name: infoName, entityLabel: infoEntityLabel })
+  }, [infoName, infoEntityLabel, onAccountInfo])
 
   // Badge đỏ trên "Chuyến của tôi": số chuyến thuộc nhóm "Cần xử lý"
   // của THỰC THỂ đang chọn (cùng quy tắc bookingFilterGroup với danh
@@ -200,20 +240,82 @@ function AccountGate({
   }
   const actionNeeded = badge.data ?? 0
 
-  // Tab chính dạng underline (UI-5 theo mockup): chữ slate-500, tab
-  // đang chọn xanh dương + gạch chân 2px. Dùng cho cả tab chính, tab
-  // con của Sàn và tab con Hồ sơ.
+  // Tab chính dạng underline: chữ slate-500, tab đang chọn XANH LÁ
+  // #367858 + gạch chân 2px (UI-7 — trước là blue-600 của UI-5). Dùng
+  // cho tab chính và tab con Hồ sơ (tab con của Sàn đã thành 2 thẻ
+  // chọn bảng tin bên dưới).
   const mainTabClass = (active: boolean) =>
     `-mb-[2px] border-b-2 px-3.5 py-2.5 text-[15px] ${
-      active ? 'border-blue-600 font-semibold text-blue-600' : 'border-transparent text-slate-500 hover:text-slate-700'
+      active ? 'border-[#367858] font-semibold text-[#367858]' : 'border-transparent text-slate-500 hover:text-slate-700'
     }`
   const subTabClass = (active: boolean) =>
     `-mb-[2px] border-b-2 px-3 py-2 text-[15px] ${
-      active ? 'border-blue-600 font-semibold text-blue-600' : 'border-transparent text-slate-500 hover:text-slate-700'
+      active ? 'border-[#367858] font-semibold text-[#367858]' : 'border-transparent text-slate-500 hover:text-slate-700'
     }`
+
+  // UI-7: nút "+ Đăng tin mới" ở đầu mục Sàn chỉ hiện khi thực thể
+  // đăng được ở bảng tin đang mở (Chủ hàng ở Tìm xe / Nhà xe ở Tìm hàng).
+  const canPostHere =
+    view === 'san' &&
+    ((sanTab === 'timxe' && entity === 'SHIPPER') || (sanTab === 'timhang' && entity === 'CARRIER'))
+  const boardCard = (
+    tab: SanTab,
+    icon: string,
+    title: string,
+    count: number | undefined,
+    countUnit: string,
+    desc: string,
+  ) => {
+    const active = sanTab === tab
+    return (
+      <button
+        type="button"
+        onClick={() => setSanTab(tab)}
+        aria-pressed={active}
+        className={`flex items-start gap-3 rounded-xl p-3.5 text-left ${
+          active
+            ? 'border-[1.5px] border-[#367858] bg-[#E5F1EA]/40'
+            : 'border border-[#DCE5DE] bg-white hover:bg-slate-50'
+        }`}
+      >
+        <span
+          aria-hidden
+          className={`flex h-11 w-11 flex-none items-center justify-center rounded-lg text-xl ${
+            active ? 'bg-[#367858] text-white' : 'bg-[#E5F1EA]'
+          }`}
+        >
+          {icon}
+        </span>
+        <span className="min-w-0">
+          <span className="flex flex-wrap items-center gap-2">
+            <span className="text-[15px] font-bold text-[#1A2B21]">{title}</span>
+            {count != null && (
+              <span className="rounded-full bg-[#E5F1EA] px-2 py-0.5 text-xs font-bold text-[#2C6247]">
+                {count} {countUnit}
+              </span>
+            )}
+          </span>
+          <span className="mt-0.5 block text-[12.5px] leading-snug text-[#5B6B60]">{desc}</span>
+        </span>
+      </button>
+    )
+  }
 
   return (
     <div className="space-y-4">
+      {/* Banner không gian (UI-7 theo mockup): nhắc đang ở không gian
+          Vận tải độc lập với Kho. KHÁC SelfDeclaredNote ở các tab con. */}
+      <div className="rounded-xl bg-[#E5F1EA] px-4 py-3 text-[13px] leading-relaxed text-[#1A2B21]">
+        🔒 Bạn đang ở không gian <strong>Vận tải</strong>
+        {account.display_name && (
+          <>
+            {' '}
+            với hồ sơ <strong>“{account.display_name}”</strong>
+          </>
+        )}
+        . Kho hàng của bạn nằm ở không gian riêng bên cạnh — hai thực thể độc lập,{' '}
+        <strong>không nhìn thấy dữ liệu của nhau</strong>, kể cả khi cùng thuộc một công ty.
+      </div>
       {/* Hàng điều hướng chính: 2 mục lớn + công tắc thực thể (UI v2 A1, visual UI-5) */}
       <div className="flex flex-wrap items-end gap-2 border-b-2 border-slate-200">
         <button type="button" className={mainTabClass(view === 'san')} onClick={() => setView('san')} aria-pressed={view === 'san'}>
@@ -238,13 +340,13 @@ function AccountGate({
           )}
         </span>
         {view === 'profile' && (
-          <span className="-mb-[2px] border-b-2 border-blue-600 px-3.5 py-2.5 text-[15px] font-semibold text-blue-600">
+          <span className="-mb-[2px] border-b-2 border-[#367858] px-3.5 py-2.5 text-[15px] font-semibold text-[#367858]">
             Hồ sơ &amp; Kết nối
           </span>
         )}
         <span className="ml-auto flex items-center gap-2 pb-1.5">
           {entity && (
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-white px-3 py-1 text-xs text-slate-600">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-[#DCE5DE] bg-white px-3 py-1 text-xs text-slate-600">
               Vai trò: <strong className="font-semibold text-slate-800">{ENTITY_LABELS[entity]}</strong>
               {account.display_name && <span>· {account.display_name}</span>}
               {!bothRoles && <span className="text-slate-400">(vai trò duy nhất)</span>}
@@ -259,7 +361,7 @@ function AccountGate({
                   onClick={() => pickEntity(e)}
                   aria-pressed={entity === e}
                   className={`rounded-lg px-3 py-1.5 text-sm ${
-                    entity === e ? 'bg-white font-semibold text-slate-800 shadow-sm' : 'text-slate-600 hover:text-slate-800'
+                    entity === e ? 'bg-[#367858] font-semibold text-white shadow-sm' : 'text-slate-600 hover:text-slate-800'
                   }`}
                 >
                   {ENTITY_LABELS[e]}
@@ -272,19 +374,50 @@ function AccountGate({
 
       {view === 'san' && entity && (
         <div className="space-y-4">
-          <div className="flex flex-wrap gap-1 border-b-2 border-slate-200" role="tablist" aria-label="Bảng tin của Sàn">
-            <button type="button" className={subTabClass(sanTab === 'timxe')} onClick={() => setSanTab('timxe')} aria-pressed={sanTab === 'timxe'}>
-              🔍 Tìm xe
-            </button>
-            <button type="button" className={subTabClass(sanTab === 'timhang')} onClick={() => setSanTab('timhang')} aria-pressed={sanTab === 'timhang'}>
-              🚚 Tìm hàng
-            </button>
+          {/* Đầu mục Sàn (UI-7 theo mockup): tiêu đề + phụ đề + nút
+              đăng tin mở đúng dialog của bảng tin/thực thể đang chọn. */}
+          <div className="flex flex-wrap items-end gap-2">
+            <div className="min-w-0 flex-1">
+              <h2 className="text-[20px] font-extrabold text-[#1A2B21]">Sàn trao đổi</h2>
+              <p className="text-sm text-[#5B6B60]">
+                Bảng tin nhu cầu vận tải — đăng tin, chào giá và nhắn tin trực tiếp, không qua trung gian điều phối.
+              </p>
+            </div>
+            {canPostHere && (
+              <Button
+                kind="primary"
+                onClick={() => {
+                  if (sanTab === 'timxe') setLoadPostSignal((s) => s + 1)
+                  else setPostPostSignal((s) => s + 1)
+                }}
+              >
+                + Đăng tin mới
+              </Button>
+            )}
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2" role="tablist" aria-label="Bảng tin của Sàn">
+            {boardCard('timxe', '🔍', 'Người tìm xe', counts.loads, 'tin', 'Chủ hàng đăng chuyến cần xe — nhà xe vào xem và chào giá.')}
+            {boardCard('timhang', '🚚', 'Xe tìm hàng', counts.posts, 'xe', 'Nhà xe đăng xe đang trống — chủ hàng chủ động liên hệ ghép chuyến.')}
           </div>
           {sanTab === 'timxe' && (
-            <LoadsTab key={`l-${entity}`} ctx={ctx} entity={entity} onGoBookings={() => setView('chuyen')} />
+            <LoadsTab
+              key={`l-${entity}`}
+              ctx={ctx}
+              entity={entity}
+              onGoBookings={() => setView('chuyen')}
+              postSignal={loadPostSignal}
+              onCounts={(n) => setCounts((c) => (c.loads === n ? c : { ...c, loads: n }))}
+            />
           )}
           {sanTab === 'timhang' && (
-            <VehiclePostsTab key={`v-${entity}`} ctx={ctx} entity={entity} onGoBookings={() => setView('chuyen')} />
+            <VehiclePostsTab
+              key={`v-${entity}`}
+              ctx={ctx}
+              entity={entity}
+              onGoBookings={() => setView('chuyen')}
+              postSignal={postPostSignal}
+              onCounts={(n) => setCounts((c) => (c.posts === n ? c : { ...c, posts: n }))}
+            />
           )}
         </div>
       )}

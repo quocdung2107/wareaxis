@@ -2,6 +2,15 @@ import { lazy, Suspense, useEffect, useState, type ComponentType } from 'react'
 import { Icon, type IconName } from '../shared/ui/icons.tsx'
 import { useAppMode } from './appMode'
 import UserMenu from './UserMenu'
+// UI-7: font Be Vietnam Pro + hệ design riêng của Sàn vận tải — chỉ ÁP
+// trong vùng .vantai-scope (nhánh mode Vận tải bên dưới), mode Kho
+// không đổi. Xem vantai.css.
+import '@fontsource/be-vietnam-pro/400.css'
+import '@fontsource/be-vietnam-pro/500.css'
+import '@fontsource/be-vietnam-pro/600.css'
+import '@fontsource/be-vietnam-pro/700.css'
+import '@fontsource/be-vietnam-pro/800.css'
+import './vantai.css'
 
 const OverviewPage = lazy(() => import('../features/overview/OverviewPage.tsx'))
 const OrdersPage = lazy(() => import('../features/orders/OrdersPage.tsx'))
@@ -86,6 +95,10 @@ export default function App() {
   // Hai "tài khoản" Kho ↔ Vận tải (UI v2 A2): chỉ một mode active.
   const [mode, setMode] = useAppMode()
   const [profileSignal, setProfileSignal] = useState(0)
+  // UI-7: khối thực thể ở header Vận tải (tên đơn vị + vai đang chọn) —
+  // FreightPage báo lên mỗi khi hồ sơ/thực thể đổi (cùng cơ chế
+  // profileSignal chiều ngược).
+  const [accountInfo, setAccountInfo] = useState<{ name: string | null; entityLabel: string | null } | null>(null)
 
   // Hash cũ #/freight (bookmark/bản đã cài trước UI v2) -> chuyển sang
   // tài khoản Vận tải thay vì mở công cụ trong Kho như trước.
@@ -116,31 +129,73 @@ export default function App() {
   }
 
   // ----- Mode VẬN TẢI: ẩn toàn bộ khung Kho, Sàn chiếm toàn bộ nội dung.
-  // Thanh trên gọn: tên Sàn + trạng thái mạng + Avatar (nơi chuyển về
-  // tài khoản Kho / mở Hồ sơ & Kết nối / Điều khoản / Đăng xuất).
+  // Header SÁNG theo mockup (UI-7): trái = logo + tên; giữa = pill
+  // chuyển không gian Kho ↔ Vận tải (cùng state appMode với mục chuyển
+  // tài khoản trong menu Avatar); phải = khối thực thể + Avatar (nơi
+  // mở Hồ sơ & Kết nối / Điều khoản / Đăng xuất).
   if (mode === 'vantai') {
     return (
-      <div className="flex min-h-dvh flex-col bg-slate-50">
-        <header className="no-print flex items-center gap-3 bg-slate-900 px-4 py-3 text-white md:px-6">
-          <h1 className="flex min-w-0 flex-1 items-baseline gap-2.5">
-            <span className="text-lg font-bold tracking-[0.3px]">WareAxis</span>
-            <span className="truncate text-[15px] text-slate-300">🚚 Sàn vận tải</span>
-          </h1>
-          <span
-            role="status"
-            className={`inline-flex min-h-8 items-center gap-1.5 rounded-full px-3 text-sm font-medium ${online ? 'bg-white/10 text-slate-100' : 'bg-amber-400/20 text-amber-200'}`}
-          >
-            <Icon name="dot" size={10} />
-            {online ? 'Trực tuyến' : 'Ngoại tuyến'}
-          </span>
-          <UserMenu
-            mode={mode}
-            onSwitchMode={setMode}
-            onOpenFreightProfile={() => setProfileSignal((s) => s + 1)}
-            onOpenTerms={() => {
-              location.hash = '#/dieu-khoan'
-            }}
-          />
+      <div className="vantai-scope flex min-h-dvh flex-col bg-[#F2F5F2]">
+        <header className="no-print border-b border-[#DCE5DE] bg-[#F5F6F5] px-4 py-2.5 md:px-6">
+          <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center gap-x-3 gap-y-2">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <span
+                aria-hidden
+                className="flex h-10 w-10 flex-none items-center justify-center rounded-lg bg-[#367858] text-xl text-white"
+              >
+                🚚
+              </span>
+              <span className="leading-tight">
+                <span className="block text-[17px] font-extrabold tracking-[0.2px] text-[#1A2B21]">WareAxis</span>
+                <span className="block text-[11px] text-[#5B6B60]">Sàn kết nối kho &amp; vận tải</span>
+              </span>
+            </div>
+            <div className="mx-auto inline-flex rounded-full bg-slate-200/70 p-1" role="group" aria-label="Chuyển không gian">
+              <button
+                type="button"
+                onClick={() => setMode('kho')}
+                className="rounded-full px-3.5 py-1.5 text-sm text-slate-600 hover:text-slate-800"
+              >
+                🏠 Kho hàng
+              </button>
+              <button
+                type="button"
+                aria-pressed="true"
+                className="rounded-full bg-white px-3.5 py-1.5 text-sm font-semibold text-[#1A2B21] shadow"
+              >
+                🚚 Vận tải
+              </button>
+            </div>
+            <div className="ml-auto flex items-center gap-3">
+              <span
+                role="status"
+                className={`hidden min-h-8 items-center gap-1.5 rounded-full px-3 text-sm font-medium md:inline-flex ${
+                  online ? 'bg-[#E5F1EA] text-[#2C6247]' : 'bg-amber-100 text-amber-900'
+                }`}
+              >
+                <Icon name="dot" size={10} />
+                {online ? 'Trực tuyến' : 'Ngoại tuyến'}
+              </span>
+              {accountInfo && (accountInfo.name || accountInfo.entityLabel) && (
+                <span className="hidden leading-tight sm:block">
+                  <span className="block max-w-60 truncate text-right text-[15px] font-bold text-[#1A2B21]">
+                    {accountInfo.name ?? 'Tài khoản của bạn'}
+                  </span>
+                  <span className="block text-right text-[11px] text-[#5B6B60]">
+                    Thực thể vận tải{accountInfo.entityLabel ? ` · ${accountInfo.entityLabel}` : ''}
+                  </span>
+                </span>
+              )}
+              <UserMenu
+                mode={mode}
+                onSwitchMode={setMode}
+                onOpenFreightProfile={() => setProfileSignal((s) => s + 1)}
+                onOpenTerms={() => {
+                  location.hash = '#/dieu-khoan'
+                }}
+              />
+            </div>
+          </div>
         </header>
         <main className="mx-auto w-full max-w-6xl flex-1 space-y-4 p-4 md:p-6">
           {route === 'dieu-khoan' ? (
@@ -157,7 +212,7 @@ export default function App() {
             </div>
           ) : (
             <Suspense fallback={<p className="text-slate-600">Đang tải…</p>}>
-              <FreightPage profileSignal={profileSignal} />
+              <FreightPage profileSignal={profileSignal} onAccountInfo={setAccountInfo} />
             </Suspense>
           )}
         </main>

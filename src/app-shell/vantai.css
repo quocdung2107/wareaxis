@@ -1,0 +1,22 @@
+/*
+ * UI-7 — hệ design của Sàn vận tải port từ mockup đã duyệt, GÓI GỌN
+ * trong vùng .vantai-scope (chỉ bọc nhánh mode Vận tải của App):
+ *  - Font Be Vietnam Pro cho toàn vùng (import @fontsource ở App.tsx).
+ *  - Đổi biến màu brand của Tailwind TRONG VÙNG NÀY sang hệ xanh lá
+ *    của mockup (#367858): mọi tiện ích bg-brand-600 / hover:bg-brand-700
+ *    / text-brand-* / bg-brand-50 bên trong Sàn — gồm cả nút primary
+ *    của Button dùng chung và nút submit của FormDialog (render nội
+ *    tuyến trong cây React của Sàn) — tự thành xanh lá mà KHÔNG sửa
+ *    component dùng chung. Mode Kho nằm ngoài .vantai-scope nên giữ
+ *    nguyên brand xanh dương.
+ */
+.vantai-scope {
+  font-family:
+    'Be Vietnam Pro', system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --color-brand-50: #e5f1ea;
+  --color-brand-100: #cbe3d4;
+  --color-brand-600: #367858;
+  --color-brand-700: #2c6247;
+  --color-brand-800: #245239;
+  color: #1a2b21;
+}

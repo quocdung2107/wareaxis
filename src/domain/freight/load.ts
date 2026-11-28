@@ -111,3 +111,22 @@ export function formatRouteLine(
   if (to) return to
   return 'Chưa rõ tuyến'
 }
+
+/**
+ * Giờ lấy hàng / giờ trống rút gọn kiểu mockup (UI-7) cho ô meta trên
+ * thẻ feed: cùng ngày với `now` -> "Hôm nay · HH:mm"; ngày mai ->
+ * "Ngày mai · HH:mm"; khác -> "dd/MM · HH:mm". So theo NGÀY LỊCH địa
+ * phương (không phải 24h trượt). Rỗng/không parse được -> "—".
+ */
+export function formatPickupShort(iso: string | null | undefined, now: Date): string {
+  if (!iso) return '—'
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return '—'
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const time = `${pad(d.getHours())}:${pad(d.getMinutes())}`
+  const startOfDay = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime()
+  const dayDiff = Math.round((startOfDay(d) - startOfDay(now)) / 86_400_000)
+  if (dayDiff === 0) return `Hôm nay · ${time}`
+  if (dayDiff === 1) return `Ngày mai · ${time}`
+  return `${pad(d.getDate())}/${pad(d.getMonth() + 1)} · ${time}`
+}
