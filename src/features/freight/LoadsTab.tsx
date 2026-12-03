@@ -72,6 +72,7 @@ import {
   validateVehiclePostInput,
 } from '../../domain/freight/vehiclePost'
 import { loadMatchesRoutes, normalizeProvince, postMatchesLoads } from '../../domain/freight/routeMatch'
+import { MyPostChatsCard, PostChatDialog, type PostChatSession } from './PostChat'
 import {
   CARD_CLASS,
   FeedAvatar,
@@ -225,6 +226,8 @@ export default function LoadsTab({
   onCounts?: (n: number) => void
 }) {
   const [createOpen, setCreateOpen] = useState(false)
+  // Mục 12: khung chat gắn bài đăng đang mở (từ nút Nhắn tin / danh sách hội thoại).
+  const [chatSession, setChatSession] = useState<PostChatSession | null>(null)
   const [fromFilter, setFromFilter] = useState('')
   const [toFilter, setToFilter] = useState('')
   // UI-7: tìm kiếm + lọc miền (lọc CÙNG LÚC với lọc tỉnh và ⚡ khớp tuyến).
@@ -323,8 +326,21 @@ export default function LoadsTab({
   const ratingOf = (accountId: string | null) =>
     accountId ? formatRatingSummary(reviews.filter((r) => r.reviewee_account_id === accountId)) : null
 
+  // Mục 12: mở khung chat gắn đúng tải này (feed chỉ chứa tải của người khác).
+  const chatWithLoad = (l: DiscoverLoad) =>
+    setChatSession({
+      open: { loadId: l.id },
+      header: {
+        otherName: l.poster_display_name ?? 'Chủ hàng',
+        contextTitle: `Tin tìm xe · ${l.code}`,
+        from: l.pickup_province,
+        to: l.delivery_province,
+      },
+    })
+
   return (
     <div className="space-y-4">
+      <MyPostChatsCard ctx={ctx} />
       {/* FEED CỘNG ĐỒNG LÀM TRUNG TÂM (UI v2): bảng tin tải đang chờ xe
           hiện trước; phần "của tôi" theo thực thể nằm bên dưới. */}
       <section className="space-y-3">
@@ -387,7 +403,7 @@ export default function LoadsTab({
           <>
             <h4 className="font-semibold text-slate-700">Đang mở chào giá</h4>
             {openBidLoads.map((l) => (
-              <DiscoverRow key={l.id} load={l} directedToMe={l.visibility === 'DIRECT'} rating={ratingOf(l.poster_account_id)}>
+              <DiscoverRow key={l.id} load={l} directedToMe={l.visibility === 'DIRECT'} rating={ratingOf(l.poster_account_id)} onChat={() => chatWithLoad(l)}>
                 {entity === 'CARRIER' ? (
                   <BidAction
                     load={l}
@@ -411,7 +427,7 @@ export default function LoadsTab({
           <>
             {openBidLoads.length > 0 && <h4 className="font-semibold text-slate-700">Tải chờ chỉ định</h4>}
             {plainLoads.map((l) => (
-              <DiscoverRow key={l.id} load={l} directedToMe={l.visibility === 'DIRECT'} rating={ratingOf(l.poster_account_id)} />
+              <DiscoverRow key={l.id} load={l} directedToMe={l.visibility === 'DIRECT'} rating={ratingOf(l.poster_account_id)} onChat={() => chatWithLoad(l)} />
             ))}
           </>
         )}
@@ -460,6 +476,9 @@ export default function LoadsTab({
             data.reload()
           }}
         />
+      )}
+      {chatSession && (
+        <PostChatDialog ctx={ctx} session={chatSession} onClose={() => setChatSession(null)} />
       )}
     </div>
   )
@@ -1521,12 +1540,15 @@ function DiscoverRow({
   load,
   directedToMe,
   rating,
+  onChat,
   children,
 }: {
   load: DiscoverLoad
   directedToMe: boolean
   /** Tóm tắt sao của chủ tải, tính từ freight_reviews (vd "4,5★ (3 đánh giá)"). */
   rating?: string | null
+  /** Mục 12: mở khung chat gắn tải này (chỉ truyền cho tải của người khác). */
+  onChat?: () => void
   children?: ReactNode
 }) {
   const posterName = load.poster_display_name ?? '—'
@@ -1574,7 +1596,14 @@ function DiscoverRow({
       )}
       <div className="flex flex-wrap items-end gap-2 border-t border-slate-100 pt-2.5">
         <FeedPrice price={load.asking_price} />
-        {children && <div className="ml-auto">{children}</div>}
+        {(onChat || children) && (
+          <div className="ml-auto flex flex-wrap items-start gap-2">
+            {onChat && (
+              <Button kind="secondary" onClick={onChat}>💬 Nhắn tin</Button>
+            )}
+            {children}
+          </div>
+        )}
       </div>
     </div>
   )
@@ -1606,6 +1635,8 @@ export function VehiclePostsTab({
   onCounts?: (n: number) => void
 }) {
   const [createOpen, setCreateOpen] = useState(false)
+  // Mục 12: khung chat gắn bài xe trống đang mở.
+  const [chatSession, setChatSession] = useState<PostChatSession | null>(null)
   const [inviteFor, setInviteFor] = useState<VehiclePostFeedRow | null>(null)
   const [invited, setInvited] = useState<AcctBooking | null>(null)
   const [fromFilter, setFromFilter] = useState('')
@@ -1687,8 +1718,21 @@ export function VehiclePostsTab({
     }
   }
 
+  // Mục 12: mở khung chat gắn đúng bài xe trống này.
+  const chatWithPost = (p: VehiclePostFeedRow) =>
+    setChatSession({
+      open: { vehiclePostId: p.id },
+      header: {
+        otherName: p.carrier_display_name ?? 'Nhà xe',
+        contextTitle: 'Tin xe trống',
+        from: p.from_province,
+        to: p.to_province,
+      },
+    })
+
   return (
     <div className="space-y-4">
+      <MyPostChatsCard ctx={ctx} />
       <section className="space-y-3">
         {entity === 'CARRIER' && (
           <div className="flex flex-wrap items-center gap-2">
@@ -1763,6 +1807,7 @@ export function VehiclePostsTab({
               setInvited(null)
               setInviteFor(p)
             }}
+            onChat={() => chatWithPost(p)}
           />
         ))}
       </section>
@@ -1846,6 +1891,9 @@ export function VehiclePostsTab({
           }}
         />
       )}
+      {chatSession && (
+        <PostChatDialog ctx={ctx} session={chatSession} onClose={() => setChatSession(null)} />
+      )}
     </div>
   )
 }
@@ -1858,6 +1906,7 @@ function VehiclePostCard({
   entity,
   isShipperAlso,
   onInvite,
+  onChat,
 }: {
   post: VehiclePostFeedRow
   mine: boolean
@@ -1866,6 +1915,8 @@ function VehiclePostCard({
   entity: FreightEntity
   isShipperAlso: boolean
   onInvite: () => void
+  /** Mục 12: mở khung chat gắn bài xe trống này (chỉ bài của người khác). */
+  onChat?: () => void
 }) {
   const name = post.carrier_display_name ?? 'Nhà xe'
   const hasRating = rating !== 'Chưa có đánh giá'
@@ -1916,14 +1967,22 @@ function VehiclePostCard({
               : 'Đây là bài phía Nhà xe của chính tài khoản bạn nên không tự mời chở được — tự vận chuyển đi đường chỉ định trực tiếp khi đăng tải.'}
           </span>
         ) : entity === 'SHIPPER' ? (
-          <span className="ml-auto">
+          <span className="ml-auto flex flex-wrap gap-2">
+            {onChat && (
+              <Button kind="secondary" onClick={onChat}>💬 Nhắn tin</Button>
+            )}
             <Button kind="primary" className={GREEN_BTN} onClick={onInvite}>Mời chở chuyến</Button>
           </span>
         ) : (
-          <span className="ml-auto text-[13px] text-slate-500">
-            {isShipperAlso
-              ? 'Đang xem với vai Nhà xe — chuyển vai Chủ hàng để mời chở.'
-              : 'Đăng ký thêm vai trò Chủ hàng để mời chở.'}
+          <span className="ml-auto flex flex-wrap items-center gap-2">
+            {onChat && (
+              <Button kind="secondary" onClick={onChat}>💬 Nhắn tin</Button>
+            )}
+            <span className="text-[13px] text-slate-500">
+              {isShipperAlso
+                ? 'Đang xem với vai Nhà xe — chuyển vai Chủ hàng để mời chở.'
+                : 'Đăng ký thêm vai trò Chủ hàng để mời chở.'}
+            </span>
           </span>
         )}
       </div>

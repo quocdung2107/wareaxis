@@ -91,6 +91,11 @@ const FREIGHT_ERRORS: Record<string, string> = {
   not_owner: 'Bài đăng này không phải của bạn.',
   post_not_open: 'Bài đăng không còn ở trạng thái đang mở.',
   post_not_found: 'Không tìm thấy bài đăng xe trống này.',
+  // Mục 12 — chat tin đăng (freight_post_conversations):
+  cannot_chat_own_post: 'Đây là bài đăng của chính bạn — không tự nhắn tin cho mình được.',
+  conversation_not_found: 'Không tìm thấy cuộc trò chuyện này.',
+  message_required: 'Hãy nhập nội dung tin nhắn.',
+  message_too_long: 'Tin nhắn quá dài (tối đa 2000 ký tự).',
 }
 
 /** Map lỗi RPC (mã cấu trúc trong message) sang tiếng Việt; không rõ thì báo chung. */

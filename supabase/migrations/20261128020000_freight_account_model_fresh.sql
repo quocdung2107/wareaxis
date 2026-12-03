@@ -62,6 +62,18 @@
 --   too_many_open_posts, post_not_found, not_owner, post_not_open
 --   (+ not_carrier dùng chung).
 --
+--   Mục 12: CHAT TIN ĐĂNG trên Sàn (nút "Nhắn tin" trên thẻ tin —
+--   người dùng duyệt luồng qua mockup 2026-12-03): bảng
+--   freight_post_conversations (một hội thoại = một bài đăng tải/xe
+--   trống + một người quan tâm) + freight_post_messages (append-only)
+--   + view freight_post_conversations_mine (ngữ cảnh + tin cuối + số
+--   chưa đọc) + RPC freight_acct_open_post_conversation /
+--   freight_acct_send_post_message /
+--   freight_acct_mark_post_conversation_read. Thiết kế:
+--   thiet-ke-chat-tin-dang-san.md. Mã lỗi mục 12:
+--   cannot_chat_own_post, conversation_not_found, message_required,
+--   message_too_long.
+--
 -- Nội dung:
 --   Mỗi tài khoản (auth.users) có MỘT hồ sơ đăng ký riêng
 --   (freight_account_profiles, hai cờ độc lập is_shipper / is_carrier),
@@ -3386,14 +3398,338 @@ EXCEPTION WHEN OTHERS THEN
 END;
 $$;
 
+-- ---------------------------------------------------------------------
+-- 12. CHAT TIN ĐĂNG TRÊN SÀN (nút "Nhắn tin" trên thẻ tin)
+-- Thiết kế: thiet-ke-chat-tin-dang-san.md. Trước đợt này hai bên
+-- KHÔNG liên lạc được với nhau trước khi chốt chuyến (chủ hàng chỉ
+-- chào giá/chỉ định, nhà xe chỉ "Mời chở" -> tạo chuyến ngay); chat
+-- đơn legacy theo group (bảng messages của app cũ) KHÔNG dùng lại
+-- vì group không chứa dữ liệu tài khoản theo mô hình hiện tại.
+--   * Một hội thoại = một (bài đăng, người quan tâm): đúng một trong
+--     load_id / vehicle_post_id; poster_account_id = chủ bài đăng,
+--     initiator_account_id = người bấm "Nhắn tin". UNIQUE theo (bài
+--     đăng, initiator) — bấm lại chỉ mở lại hội thoại cũ.
+--   * Mở hội thoại có guard theo quyền THẤY bài: tải dùng lại helper
+--     freight_acct_load_visible_to (Phần 8) + còn POSTED; xe trống
+--     còn OPEN và chưa hết cửa sổ trống. Gửi tin vào hội thoại ĐÃ mở
+--     chỉ cần là một phía — bài đóng/hết hạn sau đó không cắt đứt
+--     trao đổi đang dở.
+--   * Tin nhắn append-only, ghi CHỈ qua RPC; đọc qua RLS + view tóm
+--     tắt freight_post_conversations_mine (ngữ cảnh bài đăng + tin
+--     cuối + số chưa đọc tính phía server, vì RLS freight_loads
+--     không cho người nhắn đọc dòng tải gốc).
+--   * Chưa đọc: hai cột *_last_read_at trên hội thoại (không bảng
+--     read-receipt riêng — chat 1-1 hai phía cố định).
+-- Mã lỗi mục 12: cannot_chat_own_post, conversation_not_found,
+-- message_required, message_too_long (+ dùng chung load_not_found,
+-- load_not_open, not_visible, post_not_found, post_not_open,
+-- not_party).
+-- Thứ tự: phần này đứng SAU freight_loads (Phần 3),
+-- freight_vehicle_posts (Phần 11), freight_acct_load_visible_to
+-- (Phần 8) và freight_account_profiles (Phần 2).
+-- ---------------------------------------------------------------------
+
+-- ----- 12.1 Bảng hội thoại + tin nhắn -----
+
+CREATE TABLE IF NOT EXISTS public.freight_post_conversations (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  load_id uuid REFERENCES public.freight_loads (id) ON DELETE CASCADE,
+  vehicle_post_id uuid REFERENCES public.freight_vehicle_posts (id) ON DELETE CASCADE,
+  -- Chủ bài đăng (chủ tải với load, nhà xe với bài xe trống).
+  poster_account_id uuid NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
+  -- Người bấm "Nhắn tin" mở hội thoại.
+  initiator_account_id uuid NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
+  poster_last_read_at timestamptz,
+  initiator_last_read_at timestamptz,
+  last_message_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  -- Đúng MỘT ngữ cảnh bài đăng cho mỗi hội thoại.
+  CHECK ((load_id IS NOT NULL) <> (vehicle_post_id IS NOT NULL)),
+  CHECK (poster_account_id <> initiator_account_id)
+);
+-- Một người quan tâm chỉ có MỘT hội thoại cho một bài đăng.
+CREATE UNIQUE INDEX IF NOT EXISTS uq_freight_post_conv_load
+  ON public.freight_post_conversations (load_id, initiator_account_id)
+  WHERE load_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_freight_post_conv_vpost
+  ON public.freight_post_conversations (vehicle_post_id, initiator_account_id)
+  WHERE vehicle_post_id IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_freight_post_conv_poster ON public.freight_post_conversations (poster_account_id);
+CREATE INDEX IF NOT EXISTS idx_freight_post_conv_initiator ON public.freight_post_conversations (initiator_account_id);
+
+CREATE TABLE IF NOT EXISTS public.freight_post_messages (
+  id bigserial PRIMARY KEY,
+  conversation_id uuid NOT NULL REFERENCES public.freight_post_conversations (id) ON DELETE CASCADE,
+  sender_account_id uuid NOT NULL REFERENCES auth.users (id) ON DELETE CASCADE,
+  body text NOT NULL CHECK (char_length(body) BETWEEN 1 AND 2000),
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_freight_post_messages_conv ON public.freight_post_messages (conversation_id, id);
+
+DROP TRIGGER IF EXISTS trg_freight_post_conversations_touch ON public.freight_post_conversations;
+CREATE TRIGGER trg_freight_post_conversations_touch BEFORE UPDATE ON public.freight_post_conversations
+  FOR EACH ROW EXECUTE FUNCTION public.freight_touch_updated_at();
+
+-- ----- 12.2 Helper cho RLS (SECURITY DEFINER — cắt đệ quy) -----
+
+/** auth.uid() có là một phía của hội thoại này không. */
+CREATE OR REPLACE FUNCTION public.freight_acct_post_chat_party(p_conversation_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM public.freight_post_conversations c
+    WHERE c.id = p_conversation_id
+      AND (c.poster_account_id = auth.uid() OR c.initiator_account_id = auth.uid())
+  );
+$$;
+
+-- ----- 12.3 RLS: hai phía đọc; ghi chỉ qua RPC -----
+
+ALTER TABLE public.freight_post_conversations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.freight_post_messages ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS freight_post_conversations_select ON public.freight_post_conversations;
+CREATE POLICY freight_post_conversations_select ON public.freight_post_conversations
+  FOR SELECT TO authenticated USING (
+    poster_account_id = auth.uid() OR initiator_account_id = auth.uid()
+  );
+
+DROP POLICY IF EXISTS freight_post_messages_select ON public.freight_post_messages;
+CREATE POLICY freight_post_messages_select ON public.freight_post_messages
+  FOR SELECT TO authenticated USING (
+    public.freight_acct_post_chat_party(freight_post_messages.conversation_id)
+  );
+
+GRANT SELECT ON public.freight_post_conversations, public.freight_post_messages TO authenticated;
+GRANT EXECUTE ON FUNCTION public.freight_acct_post_chat_party(uuid) TO authenticated;
+
+-- ----- 12.4 View danh sách hội thoại của tôi -----
+-- Chạy quyền owner như discover: lọc theo auth.uid() trong WHERE.
+-- Trả sẵn tên đối tác, ngữ cảnh bài đăng rút gọn, tin cuối và số
+-- chưa đọc để client không phải join nhiều bảng (RLS của
+-- freight_loads không cho người nhắn đọc dòng tải gốc; bài xe trống
+-- hết hạn cũng biến mất khỏi view feed nhưng hội thoại vẫn còn).
+
+CREATE OR REPLACE VIEW public.freight_post_conversations_mine AS
+SELECT
+  c.id,
+  c.load_id,
+  c.vehicle_post_id,
+  c.poster_account_id,
+  c.initiator_account_id,
+  CASE WHEN c.poster_account_id = auth.uid() THEN 'POSTER' ELSE 'INITIATOR' END AS my_role,
+  CASE WHEN c.poster_account_id = auth.uid() THEN c.initiator_account_id ELSE c.poster_account_id END AS other_account_id,
+  oap.display_name AS other_display_name,
+  l.code AS load_code,
+  l.goods_desc AS load_goods_desc,
+  l.pickup_province AS load_pickup_province,
+  l.delivery_province AS load_delivery_province,
+  vp.from_province AS post_from_province,
+  vp.to_province AS post_to_province,
+  lm.body AS last_message_body,
+  lm.sender_account_id AS last_message_sender_account_id,
+  c.last_message_at,
+  (
+    SELECT count(*) FROM public.freight_post_messages m
+    WHERE m.conversation_id = c.id
+      AND m.sender_account_id <> auth.uid()
+      AND m.created_at > COALESCE(
+        CASE WHEN c.poster_account_id = auth.uid() THEN c.poster_last_read_at
+             ELSE c.initiator_last_read_at END,
+        'epoch'::timestamptz)
+  ) AS unread_count,
+  c.created_at,
+  c.updated_at
+FROM public.freight_post_conversations c
+LEFT JOIN public.freight_loads l ON l.id = c.load_id
+LEFT JOIN public.freight_vehicle_posts vp ON vp.id = c.vehicle_post_id
+LEFT JOIN public.freight_account_profiles oap
+  ON oap.account_id = CASE WHEN c.poster_account_id = auth.uid()
+                           THEN c.initiator_account_id ELSE c.poster_account_id END
+LEFT JOIN LATERAL (
+  SELECT m.body, m.sender_account_id FROM public.freight_post_messages m
+  WHERE m.conversation_id = c.id ORDER BY m.id DESC LIMIT 1
+) lm ON true
+WHERE c.poster_account_id = auth.uid() OR c.initiator_account_id = auth.uid();
+GRANT SELECT ON public.freight_post_conversations_mine TO authenticated;
+
+-- ----- 12.5 RPC chat tin đăng -----
+
+/**
+ * Mở (hoặc lấy lại) hội thoại với chủ của MỘT bài đăng — đúng một
+ * trong p_load_id / p_vehicle_post_id. Guard: không tự nhắn bài của
+ * mình; tải phải còn POSTED và người gọi THẤY ĐƯỢC tải (cùng quy tắc
+ * discover); bài xe trống phải còn OPEN và chưa hết cửa sổ trống.
+ * Mã lỗi: post_not_found, load_not_found, cannot_chat_own_post,
+ * load_not_open, not_visible, post_not_open.
+ */
+CREATE OR REPLACE FUNCTION public.freight_acct_open_post_conversation(
+  p_load_id uuid, p_vehicle_post_id uuid
+)
+RETURNS public.freight_post_conversations
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid uuid := public.freight_require_uid();
+  v_poster uuid;
+  v_status text;
+  v_available_to timestamptz;
+  v_row public.freight_post_conversations;
+BEGIN
+  IF (p_load_id IS NULL) = (p_vehicle_post_id IS NULL) THEN
+    RAISE EXCEPTION 'post_not_found';
+  END IF;
+  IF p_load_id IS NOT NULL THEN
+    SELECT l.poster_account_id, l.status INTO v_poster, v_status
+    FROM public.freight_loads l WHERE l.id = p_load_id;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'load_not_found';
+    END IF;
+    IF v_poster = v_uid THEN
+      RAISE EXCEPTION 'cannot_chat_own_post';
+    END IF;
+    IF v_status <> 'POSTED' THEN
+      RAISE EXCEPTION 'load_not_open';
+    END IF;
+    IF NOT public.freight_acct_load_visible_to(p_load_id, v_uid) THEN
+      RAISE EXCEPTION 'not_visible';
+    END IF;
+  ELSE
+    SELECT vp.carrier_account_id, vp.status, vp.available_to
+      INTO v_poster, v_status, v_available_to
+    FROM public.freight_vehicle_posts vp WHERE vp.id = p_vehicle_post_id;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'post_not_found';
+    END IF;
+    IF v_poster = v_uid THEN
+      RAISE EXCEPTION 'cannot_chat_own_post';
+    END IF;
+    IF v_status <> 'OPEN' OR v_available_to < now() THEN
+      RAISE EXCEPTION 'post_not_open';
+    END IF;
+  END IF;
+  INSERT INTO public.freight_post_conversations
+    (load_id, vehicle_post_id, poster_account_id, initiator_account_id)
+  VALUES (p_load_id, p_vehicle_post_id, v_poster, v_uid)
+  ON CONFLICT DO NOTHING
+  RETURNING * INTO v_row;
+  IF v_row.id IS NULL THEN
+    SELECT * INTO v_row FROM public.freight_post_conversations c
+    WHERE c.initiator_account_id = v_uid
+      AND ((p_load_id IS NOT NULL AND c.load_id = p_load_id)
+        OR (p_vehicle_post_id IS NOT NULL AND c.vehicle_post_id = p_vehicle_post_id));
+  END IF;
+  RETURN v_row;
+END;
+$$;
+
+/**
+ * Gửi một tin nhắn vào hội thoại (chỉ hai phía). Bài đăng đóng/hết
+ * hạn sau khi hội thoại đã mở KHÔNG chặn gửi — trao đổi đang dở vẫn
+ * đi tiếp tới chốt chuyến; chỉ việc MỞ hội thoại mới có guard bài.
+ * Mã lỗi: conversation_not_found, not_party, message_required,
+ * message_too_long.
+ */
+CREATE OR REPLACE FUNCTION public.freight_acct_send_post_message(
+  p_conversation_id uuid, p_body text
+)
+RETURNS public.freight_post_messages
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid uuid := public.freight_require_uid();
+  v_body text := btrim(COALESCE(p_body, ''));
+  v_conv public.freight_post_conversations;
+  v_row public.freight_post_messages;
+BEGIN
+  IF v_body = '' THEN
+    RAISE EXCEPTION 'message_required';
+  END IF;
+  IF char_length(v_body) > 2000 THEN
+    RAISE EXCEPTION 'message_too_long';
+  END IF;
+  SELECT * INTO v_conv FROM public.freight_post_conversations
+  WHERE id = p_conversation_id FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'conversation_not_found';
+  END IF;
+  IF v_conv.poster_account_id <> v_uid AND v_conv.initiator_account_id <> v_uid THEN
+    RAISE EXCEPTION 'not_party';
+  END IF;
+  INSERT INTO public.freight_post_messages (conversation_id, sender_account_id, body)
+  VALUES (p_conversation_id, v_uid, v_body)
+  RETURNING * INTO v_row;
+  UPDATE public.freight_post_conversations
+  SET last_message_at = v_row.created_at
+  WHERE id = p_conversation_id;
+  RETURN v_row;
+END;
+$$;
+
+/**
+ * Đánh dấu hội thoại đã đọc tới hiện tại (phía người gọi).
+ * Mã lỗi: conversation_not_found, not_party.
+ */
+CREATE OR REPLACE FUNCTION public.freight_acct_mark_post_conversation_read(
+  p_conversation_id uuid
+)
+RETURNS public.freight_post_conversations
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid uuid := public.freight_require_uid();
+  v_row public.freight_post_conversations;
+BEGIN
+  UPDATE public.freight_post_conversations c
+  SET poster_last_read_at = CASE WHEN c.poster_account_id = v_uid THEN now() ELSE c.poster_last_read_at END,
+      initiator_last_read_at = CASE WHEN c.initiator_account_id = v_uid THEN now() ELSE c.initiator_last_read_at END
+  WHERE c.id = p_conversation_id
+    AND (c.poster_account_id = v_uid OR c.initiator_account_id = v_uid)
+  RETURNING * INTO v_row;
+  IF NOT FOUND THEN
+    IF EXISTS (SELECT 1 FROM public.freight_post_conversations c2 WHERE c2.id = p_conversation_id) THEN
+      RAISE EXCEPTION 'not_party';
+    END IF;
+    RAISE EXCEPTION 'conversation_not_found';
+  END IF;
+  RETURN v_row;
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.freight_acct_open_post_conversation(uuid, uuid) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.freight_acct_send_post_message(uuid, text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.freight_acct_mark_post_conversation_read(uuid) TO authenticated;
+
+-- Realtime cho tin nhắn chat tin đăng (guarded như Phần 10/11).
+DO $$
+BEGIN
+  ALTER PUBLICATION supabase_realtime ADD TABLE public.freight_post_messages;
+EXCEPTION WHEN OTHERS THEN
+  RAISE NOTICE 'Khong them duoc bang freight_post_messages vao publication supabase_realtime (%). Kiem tra thu cong neu can Realtime.', SQLERRM;
+END;
+$$;
+
 -- =====================================================================
 -- KIỂM CHỨNG SAU KHI ÁP (chạy tay trong SQL Editor):
 --
--- 1) Các bảng/view freight_* đã tồn tại (kỳ vọng 17 bảng + 2 view,
+-- 1) Các bảng/view freight_* đã tồn tại (kỳ vọng 19 bảng + 3 view,
 --    gồm freight_bids + freight_bid_history của T2, pod_records +
 --    freight_records của T3, freight_reviews +
 --    freight_driver_locations của T4, freight_vehicle_posts +
---    view freight_vehicle_posts_feed của UI-3):
+--    view freight_vehicle_posts_feed của UI-3, freight_post_
+--    conversations + freight_post_messages + view
+--    freight_post_conversations_mine của mục 12):
 --    SELECT table_name, table_type FROM information_schema.tables
 --    WHERE table_schema = 'public' AND table_name LIKE 'freight%'
 --    ORDER BY table_name;
@@ -3444,6 +3780,19 @@ $$;
 --    WHERE table_schema = 'public'
 --      AND table_name = 'freight_vehicle_posts_feed' ORDER BY ordinal_position;
 --
+-- 3f) Mục 12: bảng chat tin đăng + view danh sách hội thoại + 3 RPC:
+--    SELECT table_name, table_type FROM information_schema.tables
+--    WHERE table_schema = 'public'
+--      AND table_name IN ('freight_post_conversations',
+--                         'freight_post_messages',
+--                         'freight_post_conversations_mine');
+--    SELECT proname FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+--    WHERE n.nspname = 'public'
+--      AND proname IN ('freight_acct_open_post_conversation',
+--                      'freight_acct_send_post_message',
+--                      'freight_acct_mark_post_conversation_read',
+--                      'freight_acct_post_chat_party');
+--
 -- 4) Thử luồng bằng 2 tài khoản test thật (khớp kịch bản nghiệm thu
 --    trong huong-dan-reset-va-cai-lai-freight.md):
 --    - Tài khoản A: mở app -> Tìm xe & chuyến -> đăng ký hồ sơ (chủ kho
@@ -3480,6 +3829,9 @@ $$;
 --     freight_driver_locations  -> mục 10 + RLS mục 10 (T4)   [CO]
 --     freight_vehicle_posts     -> mục 11 + RLS mục 11 (UI-3) [CO]
 --     freight_vehicle_posts_feed -> view mục 11 (UI-3)       [CO]
+--     freight_post_conversations -> mục 12 + RLS mục 12       [CO]
+--     freight_post_messages     -> mục 12 + RLS mục 12        [CO]
+--     freight_post_conversations_mine -> view mục 12          [CO]
 --   RPC client gọi (freightAccount.ts):
 --     freight_acct_upsert_profile, freight_acct_invite_link,
 --     freight_acct_respond_link, freight_acct_create_load,
@@ -3509,6 +3861,10 @@ $$;
 --     freight_acct_create_vehicle_post,
 --     freight_acct_close_vehicle_post
 --       -> mục 11 kèm GRANT EXECUTE.                        [DU 2/2]
+--     freight_acct_open_post_conversation,
+--     freight_acct_send_post_message,
+--     freight_acct_mark_post_conversation_read
+--       -> mục 12 kèm GRANT EXECUTE.                        [DU 3/3]
 --   Client KHÔNG còn tham chiếu: freight_org_profiles,
 --   freight_carrier_profiles, freight_warehouse_profiles,
 --   freight_vehicles, freight_drivers, freight_service_routes,

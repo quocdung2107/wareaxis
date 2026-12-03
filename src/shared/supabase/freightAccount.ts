@@ -1025,3 +1025,114 @@ export async function listMyVehiclePosts(me: string): Promise<VehiclePost[]> {
     sb().from('freight_vehicle_posts').select('*').eq('carrier_account_id', me).order('created_at', { ascending: false }).limit(200),
   )
 }
+
+// ----- Mục 12: chat tin đăng (freight_post_conversations) -----
+
+/** Một hội thoại gắn bài đăng (bảng freight_post_conversations). */
+export interface PostConversation {
+  id: string
+  load_id: string | null
+  vehicle_post_id: string | null
+  poster_account_id: string
+  initiator_account_id: string
+  poster_last_read_at: string | null
+  initiator_last_read_at: string | null
+  last_message_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+/**
+ * Dòng danh sách từ view freight_post_conversations_mine: hội thoại +
+ * ngữ cảnh bài đăng rút gọn + tin cuối + số chưa đọc (tính phía
+ * server). CỐ Ý không có SĐT của đối tác — như mọi feed của Sàn,
+ * liên lạc diễn ra trong sàn.
+ */
+export interface PostConversationMine {
+  id: string
+  load_id: string | null
+  vehicle_post_id: string | null
+  poster_account_id: string
+  initiator_account_id: string
+  my_role: 'POSTER' | 'INITIATOR'
+  other_account_id: string
+  other_display_name: string | null
+  load_code: string | null
+  load_goods_desc: string | null
+  load_pickup_province: string | null
+  load_delivery_province: string | null
+  post_from_province: string | null
+  post_to_province: string | null
+  last_message_body: string | null
+  last_message_sender_account_id: string | null
+  last_message_at: string | null
+  unread_count: number
+  created_at: string
+  updated_at: string
+}
+
+/** Một tin nhắn trong hội thoại tin đăng (bảng freight_post_messages, append-only). */
+export interface PostMessage {
+  id: number
+  conversation_id: string
+  sender_account_id: string
+  body: string
+  created_at: string
+}
+
+/**
+ * Mở (hoặc lấy lại) hội thoại với chủ của MỘT bài đăng — truyền đúng
+ * một trong loadId / vehiclePostId. Bấm "Nhắn tin" lần hai trên cùng
+ * bài đăng trả lại đúng hội thoại cũ (UNIQUE phía server).
+ */
+export async function openPostConversation(target: { loadId?: string | null; vehiclePostId?: string | null }): Promise<PostConversation> {
+  return rpc<PostConversation>('freight_acct_open_post_conversation', {
+    p_load_id: target.loadId ?? null,
+    p_vehicle_post_id: target.vehiclePostId ?? null,
+  })
+}
+
+/** Mọi hội thoại tin đăng của tôi (cả hai phía), để UI tự sắp xếp/tổng hợp badge. */
+export async function listMyPostConversations(): Promise<PostConversationMine[]> {
+  return query<PostConversationMine[]>(() =>
+    sb().from('freight_post_conversations_mine').select('*').order('updated_at', { ascending: false }).limit(200),
+  )
+}
+
+/** Tin nhắn của một hội thoại, cũ nhất trước (RLS: chỉ hai phía). */
+export async function listPostMessages(conversationId: string): Promise<PostMessage[]> {
+  return query<PostMessage[]>(() =>
+    sb().from('freight_post_messages').select('*').eq('conversation_id', conversationId).order('id', { ascending: true }).limit(500),
+  )
+}
+
+/** Gửi một tin nhắn (RPC cắt khoảng trắng hai đầu + kiểm độ dài). */
+export async function sendPostMessage(conversationId: string, body: string): Promise<PostMessage> {
+  return rpc<PostMessage>('freight_acct_send_post_message', { p_conversation_id: conversationId, p_body: body })
+}
+
+/** Đánh dấu hội thoại đã đọc tới hiện tại (phía người gọi). */
+export async function markPostConversationRead(conversationId: string): Promise<PostConversation> {
+  return rpc<PostConversation>('freight_acct_mark_post_conversation_read', { p_conversation_id: conversationId })
+}
+
+/**
+ * Nghe tin nhắn MỚI của một hội thoại qua Realtime (bảng đã vào
+ * publication ở mục 12 của migration; RLS vẫn áp cho realtime).
+ * Trả hàm huỷ đăng ký. Nếu Realtime chưa bật trên project, callback
+ * không bao giờ chạy — UI vẫn đúng nhờ nạp lại sau mỗi lần gửi.
+ */
+export function subscribePostMessages(conversationId: string, onMessage: (m: PostMessage) => void): () => void {
+  const client = sb()
+  const ch = client
+    .channel(`postchat:${conversationId}:${Math.random().toString(36).slice(2, 8)}`)
+    .on(
+      'postgres_changes',
+      { event: 'INSERT', schema: 'public', table: 'freight_post_messages', filter: `conversation_id=eq.${conversationId}` },
+      (p) => onMessage(p.new as PostMessage),
+    )
+    .subscribe()
+  return () => {
+    void client.removeChannel(ch)
+  }
+}
