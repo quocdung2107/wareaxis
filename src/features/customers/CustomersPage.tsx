@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { addCustomer, deleteCustomer, listCustomers, updateCustomer } from '../../shared/inventory/repo.ts'
 import { normalizeCustomer, type Customer } from '../../shared/inventory/customers.ts'
 import { Button, Card, Field, inputClass, Notice, useLoad } from '../../shared/ui/ui.tsx'
+import { ClearableInput } from '../../shared/ui/ClearableInput.tsx'
 
 const LABELS: [keyof Customer, string][] = [
   ['code', 'Mã KH *'],
@@ -52,7 +53,7 @@ export default function CustomersPage() {
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-3">
-        <input className={`${inputClass} flex-1 sm:max-w-sm`} placeholder="Tìm mã, tên, Sup, SĐT" aria-label="Tìm khách" value={q} onChange={(e) => setQ(e.target.value)} />
+        <ClearableInput wrapClass="flex-1 sm:max-w-sm" className={`${inputClass}`} placeholder="Tìm mã, tên, Sup, SĐT" aria-label="Tìm khách" value={q} onChange={(e) => setQ(e.target.value)} />
         <Button kind="primary" onClick={() => open(null)}>Thêm khách</Button>
       </div>
 
@@ -62,7 +63,7 @@ export default function CustomersPage() {
           <div className="grid gap-3 sm:grid-cols-2">
             {LABELS.map(([f, label]) => (
               <Field key={f} label={label}>
-                <input
+                <ClearableInput wrapClass="block"
                   className={inputClass}
                   value={form[f]}
                   disabled={f === 'code' && editing !== 'new'}

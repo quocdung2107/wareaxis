@@ -2,6 +2,7 @@ import { useRef, useState } from 'react'
 import { dbReady } from '../../shared/db/client.ts'
 import { deleteSource, listSources, type Source } from '../../shared/inventory/repo.ts'
 import { Button, Card, Notice, useLoad } from '../../shared/ui/ui.tsx'
+import BackupCard from './BackupCard.tsx'
 import ImportWizard from './ImportWizard.tsx'
 import WeightWizard from './WeightWizard.tsx'
 import { EditLogPanel, RowsPanel } from './RowEditDialogs.tsx'
@@ -34,7 +35,7 @@ export default function DataPage() {
       {storage.data && !storage.data.persistent && (
         <Notice kind="warn">
           Trình duyệt không lưu được dữ liệu lâu dài (cần HTTPS hoặc localhost, và chỉ mở app ở một tab):
-          dữ liệu sẽ mất khi tải lại trang.
+          dữ liệu sẽ mất khi tải lại trang. Hãy Xuất file backup trước khi đóng trang.
         </Notice>
       )}
       {message && <Notice>{message}</Notice>}
@@ -98,6 +99,14 @@ export default function DataPage() {
           <Button onClick={() => weightPicker.current?.click()}>Nạp file khối lượng</Button>
         </div>
       )}
+
+      <BackupCard
+        persistent={storage.data?.persistent ?? false}
+        onRestored={(m) => {
+          setMessage(m)
+          sources.reload()
+        }}
+      />
 
       <h2 className="pt-2 text-lg font-semibold">Nguồn đã nạp</h2>
       {sources.error && <Notice kind="error">{sources.error}</Notice>}

@@ -202,9 +202,43 @@ export function replaceRowsSql(
       { sql: 'UPDATE lot_counter SET n = n + 1 WHERE id = 1' },
       { sql: insert, bind: [sourceId, ...r] },
     ]),
+    closeOpenPeriodSql(sourceId),
     {
       sql: `UPDATE sources SET file_name = ?, skipped = ?, row_count = ?, period = CASE WHEN loaded_at IS NULL OR loaded_at = '' THEN period ELSE period + 1 END, loaded_at = datetime('now', 'localtime') WHERE id = ?`,
       bind: [meta.file_name, meta.skipped, rows.length, sourceId],
     },
   ]
+}
+
+/** Đóng kỳ kiểm đang mở của một nguồn (mỗi nguồn tối đa 1 kỳ mở). Gọi cùng batch với nạp file / mở kỳ mới. */
+export function closeOpenPeriodSql(sourceId: number): Stmt {
+  return { sql: `UPDATE count_periods SET closed_at = datetime('now', 'localtime') WHERE source_id = ? AND closed_at IS NULL`, bind: [sourceId] }
+}
+
+/**
+ * Nâng cấp lên kỳ kiểm: bảng count_periods / count_period_lines, inventory_rows.origin_lot_id và các cột mới của
+ * count_sessions. `cols` = tên cột từ PRAGMA table_info (mảng rỗng nếu bảng chưa có). Chạy lại: danh sách rỗng.
+ */
+export function countPeriodUpgradeSql(cols: {
+  inventory_rows: string[]
+  count_sessions: string[]
+  count_periods: string[]
+  count_period_lines: string[]
+}): string[] {
+  const out: string[] = []
+  if (!cols.inventory_rows.includes('origin_lot_id')) out.push('ALTER TABLE inventory_rows ADD COLUMN origin_lot_id INTEGER')
+  if (!cols.count_periods.length) {
+    out.push('CREATE TABLE IF NOT EXISTS count_periods (id INTEGER PRIMARY KEY AUTOINCREMENT, source_id INTEGER, source TEXT, file_period INTEGER, name TEXT, opened_at TEXT, closed_at TEXT)')
+  }
+  if (!cols.count_period_lines.length) {
+    out.push('CREATE TABLE IF NOT EXISTS count_period_lines (id INTEGER PRIMARY KEY AUTOINCREMENT, count_period_id INTEGER NOT NULL, origin_lot_id INTEGER, sku TEXT, description TEXT, uom_raw TEXT, warehouse TEXT, category TEXT, location TEXT, batch_no TEXT, manuf_date TEXT, receive_date TEXT, expiry_date TEXT, condition TEXT, qty_system REAL)')
+    out.push('CREATE INDEX IF NOT EXISTS idx_cpl_period ON count_period_lines(count_period_id)')
+  }
+  const cs = cols.count_sessions
+  if (!cs.includes('count_period_id')) out.push('ALTER TABLE count_sessions ADD COLUMN count_period_id INTEGER')
+  if (!cs.includes('origin_lot_id')) out.push('ALTER TABLE count_sessions ADD COLUMN origin_lot_id INTEGER')
+  if (!cs.includes('count_location')) out.push('ALTER TABLE count_sessions ADD COLUMN count_location TEXT')
+  if (!cs.includes('split_applied')) out.push('ALTER TABLE count_sessions ADD COLUMN split_applied INTEGER NOT NULL DEFAULT 0')
+  if (!cs.includes('count_period_id')) out.push('CREATE INDEX IF NOT EXISTS idx_count_period ON count_sessions(count_period_id, origin_lot_id)')
+  return out
 }

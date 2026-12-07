@@ -194,3 +194,14 @@ test('AC-5 ca DXS26: hai lô cùng vị trí+batch khác Ngày SX, Đã lấy t�
   assert.equal(rowEstimate(after[0], p), 50)
   assert.equal(rowEstimate(after[1], p), 100)
 })
+
+test('origin_lot_id: planMove/planSplit insert mang gốc; dòng đã tách giữ gốc cũ', () => {
+  const r = row({ qty_system: 100 })
+  const mv = okPlan(planMove(r, 10, 'L2', [r], pk()))
+  const ins = mv.ops.find((o) => o.op === 'insert') as Extract<EditOp, { op: 'insert' }>
+  assert.equal(ins.origin_lot_id, r.lot_id)
+  const r2 = row({ qty_system: 100, origin_lot_id: 777 })
+  const sp = okPlan(planSplit(r2, [{ location: 'A', batch_no: 'B1', manuf_date: '', qty: 60 }, { location: 'B', batch_no: 'B1', manuf_date: '', qty: 40 }], pk()))
+  const ins2 = sp.ops.find((o) => o.op === 'insert') as Extract<EditOp, { op: 'insert' }>
+  assert.equal(ins2.origin_lot_id, 777)
+})

@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { deleteUom, distinctUomRaw, getUomMap, setUom } from '../../shared/inventory/repo.ts'
 import { makeUomLabeler, uomKey } from '../../shared/inventory/uom.ts'
 import { Button, Card, Field, inputClass, Notice, useLoad } from '../../shared/ui/ui.tsx'
+import { ClearableInput } from '../../shared/ui/ClearableInput.tsx'
 
 export default function UomPage() {
   const map = useLoad(getUomMap, [])
@@ -37,7 +38,7 @@ export default function UomPage() {
             <p className="text-sm text-slate-600">
               Trong file: {(seen.get(k) ?? [k]).join(' / ')} → hiện: <b>{labeler((seen.get(k) ?? [k])[0])}</b>
             </p>
-            <input
+            <ClearableInput wrapClass="block"
               className={inputClass}
               defaultValue={m[k] ?? ''}
               placeholder={(seen.get(k) ?? [k])[0]}
@@ -55,10 +56,10 @@ export default function UomPage() {
         <h2 className="font-semibold">Thêm quy đổi</h2>
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="ĐVT trong file (vd: Thùng)">
-            <input className={inputClass} value={rawNew} onChange={(e) => setRawNew(e.target.value)} />
+            <ClearableInput wrapClass="block" className={inputClass} value={rawNew} onChange={(e) => setRawNew(e.target.value)} />
           </Field>
           <Field label="Hiện trên phiếu là">
-            <input className={inputClass} value={labelNew} onChange={(e) => setLabelNew(e.target.value)} />
+            <ClearableInput wrapClass="block" className={inputClass} value={labelNew} onChange={(e) => setLabelNew(e.target.value)} />
           </Field>
         </div>
         <Button

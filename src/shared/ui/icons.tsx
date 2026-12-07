@@ -69,6 +69,7 @@ const PATHS = {
     </>
   ),
   chart: <path d="M4 20V4M4 20h16M8 16v-5M12 16V8M16 16v-3" />,
+  x: <path d="M6 6l12 12M18 6L6 18" />,
   scale: <path d="M12 4v16M6 20h12M5 7h14M5 7l-3 7a3.5 3.5 0 0 0 6 0zM19 7l-3 7a3.5 3.5 0 0 0 6 0z" />,
 } satisfies Record<string, ReactNode>
 

@@ -3,6 +3,7 @@ import { nowLocal, savePick } from '../../shared/inventory/history.ts'
 import { fmtDate, fmtQty } from '../../shared/inventory/sheet.ts'
 import { checkLotPick, lotRemaining } from './calc.ts'
 import { Button, Field, inputClass, Notice } from '../../shared/ui/ui.tsx'
+import { ClearableInput } from '../../shared/ui/ClearableInput.tsx'
 
 /** 'YYYY-MM-DD HH:MM:SS' <-> giá trị của input datetime-local. */
 export const toInputDt = (s: string) => s.slice(0, 16).replace(' ', 'T')
@@ -100,19 +101,19 @@ export default function PickForm({ target, pickOrder, onClose, onSaved }: { targ
           </p>
         )}
         <Field label="Số lượng">
-          <input className={inputClass} inputMode="decimal" value={qty} autoFocus onChange={(e) => { setQty(e.target.value); setErr('') }} />
+          <ClearableInput wrapClass="block" className={inputClass} inputMode="decimal" value={qty} autoFocus onChange={(e) => { setQty(e.target.value); setErr('') }} />
         </Field>
         {over && <Notice kind="error">Lô này chỉ còn {fmtQty(est)}, không lấy nhiều hơn được.</Notice>}
         {orderOff > 0 && <Notice kind="warn">Lấy dư so với đơn {fmtQty(orderOff)} {target.uom}. Vẫn lưu được.</Notice>}
         {orderOff < 0 && <Notice kind="info">Sau lần này còn thiếu {fmtQty(-orderOff)} {target.uom} so với đơn.</Notice>}
         <Field label="Số đơn (có thể để trống)">
-          <input className={inputClass} value={orderNo} readOnly={!!pickOrder} onChange={(e) => setOrderNo(e.target.value)} />
+          <ClearableInput wrapClass="block" className={inputClass} value={orderNo} readOnly={!!pickOrder} onChange={(e) => setOrderNo(e.target.value)} />
         </Field>
         <Field label="Ngày giờ">
           <input className={inputClass} type="datetime-local" value={at} onChange={(e) => setAt(e.target.value)} />
         </Field>
         <Field label="Ghi chú">
-          <input className={inputClass} value={note} onChange={(e) => setNote(e.target.value)} />
+          <ClearableInput wrapClass="block" className={inputClass} value={note} onChange={(e) => setNote(e.target.value)} />
         </Field>
         {err && <Notice kind="error">{err}</Notice>}
         <div className="flex gap-2">

@@ -4,13 +4,18 @@ import type { InvRow } from './sheet.ts'
 import type { WeightRow } from './weight.ts'
 import { DEFAULT_UOM } from './uom.ts'
 import { CUSTOMER_FIELDS, customerKey, normalizeCustomer, validateCustomer, type Customer } from './customers.ts'
-import type { EditLog, EditOp, EditPlan } from './edit.ts'
+import type { EditLog, EditOp, EditPlan, EditRow } from './edit.ts'
 import { pickOrdersUpgradeSql, picksUpgradeSql } from '../../features/pick-orders/logic.ts'
 import type { ReceivePlan } from './receive.ts'
-import { countPeriodActivity, lotUpgradeSql, planLotMigration, replaceRowsSql } from './lot-migrate.ts'
 import { ADJUSTMENT_REASONS } from '../../domain/ledger/reasons.ts'
 import { recordMovement } from './ledger.ts'
 import { batch as dbBatch, query as dbQuery } from '../db/client.ts'
+import { closeOpenPeriodSql, countPeriodActivity, countPeriodUpgradeSql, lotUpgradeSql, planLotMigration, replaceRowsSql } from './lot-migrate.ts'
+import { snapshotLines, type SnapshotLine } from './count-period.ts'
+import { planCountSplit, type CountPartIn } from './edit.ts'
+import { getPickedByLot } from './history.ts'
+import { normalizeSettings, packUpgradeSql, type CountSettings, type PackSpec, type SkuTolerance } from './pack.ts'
+import { buildStockReport, normalizeAlertSettings, openRemaining, resolveAlertSource, thresholdUpgradeSql, type SkuThreshold, type StockAlertReport, type StockAlertSettings } from './threshold.ts'
 
 export type SavedMapping = Partial<Record<StdField, string>> // trường chuẩn → nhãn cột
 
@@ -37,6 +42,9 @@ export interface SourceInput {
 }
 
 let schemaReady: Promise<unknown> | null = null
+
+/** Sau khi khôi phục backup: cho initSchema chạy lại các bước nâng cấp trên DB mới. */
+export function resetSchema() { schemaReady = null }
 
 /** Gọi trước mọi truy vấn; chỉ chạy một lần. */
 export function initSchema() {
@@ -274,6 +282,9 @@ export function initSchema() {
         { sql: 'INSERT INTO locations (warehouse_id, zone_id, code, loc_type, pick_sequence) VALUES (?, ?, ?, ?, ?)', bind: [whId, zId('STORAGE'), 'A01-02', 'PICKABLE', 102] },
       ])
     }
+    await migrateCountPeriods()
+    await migratePacks()
+    await batch(thresholdUpgradeSql().map((sql) => ({ sql })))
     const [{ n }] = await query('SELECT COUNT(*) AS n FROM uom_map')
     if (n === 0) await batch(Object.entries(DEFAULT_UOM).map(([k, v]) => ({ sql: 'INSERT INTO uom_map VALUES (?, ?)', bind: [k, v] })))
     // Seed danh mục lý do: INSERT OR IGNORE mỗi lần init — DB cũ tự bổ sung mã
@@ -319,6 +330,193 @@ async function migrateLots() {
   if (plan.statements.length) await batch(plan.statements)
 }
 
+/** Thêm bảng/cột kỳ kiểm. Số đếm cũ giữ nguyên (count_period_id = NULL). Chạy lại không đổi gì. */
+async function migrateCountPeriods() {
+  const colsOf = async (t: string) => (await query(`PRAGMA table_info(${t})`)).map((c) => String(c.name))
+  const sql = countPeriodUpgradeSql({
+    inventory_rows: await colsOf('inventory_rows'),
+    count_sessions: await colsOf('count_sessions'),
+    count_periods: await colsOf('count_periods'),
+    count_period_lines: await colsOf('count_period_lines'),
+  })
+  if (sql.length) await batch(sql.map((s) => ({ sql: s })))
+}
+
+/** Bảng quy cách, ngưỡng, cài đặt + cột quy cách của phần đếm. Chạy lại không đổi gì. */
+async function migratePacks() {
+  const colsOf = async (t: string) => (await query(`PRAGMA table_info(${t})`)).map((c) => String(c.name))
+  const sql = packUpgradeSql({ count_sessions: await colsOf('count_sessions'), count_lines: await colsOf('count_lines') })
+  await batch(sql.map((s) => ({ sql: s })))
+}
+
+// ---------- Quy cách, ngưỡng lệch, cài đặt kiểm ----------
+
+const COUNT_SETTINGS_KEY = 'count_pack'
+
+export async function getCountSettings(): Promise<CountSettings> {
+  await initSchema()
+  const rows = await query('SELECT value FROM app_settings WHERE key = ?', [COUNT_SETTINGS_KEY])
+  if (!rows.length) return normalizeSettings({})
+  try { return normalizeSettings(JSON.parse(String(rows[0].value))) } catch { return normalizeSettings({}) }
+}
+
+export async function setCountSettings(s: CountSettings) {
+  await initSchema()
+  await query('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)', [COUNT_SETTINGS_KEY, JSON.stringify(normalizeSettings(s))])
+}
+
+const toSpec = (r: Record<string, unknown>): PackSpec => ({
+  id: r.id as number, sku_key: String(r.sku_key), sku: String(r.sku), pack_name: String(r.pack_name ?? ''),
+  pack_size: Number(r.pack_size), tare_kg: r.tare_kg == null ? null : Number(r.tare_kg), is_default: Number(r.is_default) === 1,
+})
+
+/** Mọi quy cách (hoặc của một SKU theo khoá), mặc định trước. */
+export async function listSkuPacks(skuKey?: string): Promise<PackSpec[]> {
+  await initSchema()
+  const rows = skuKey
+    ? await query('SELECT * FROM sku_pack WHERE sku_key = ? ORDER BY is_default DESC, id', [skuKey])
+    : await query('SELECT * FROM sku_pack ORDER BY sku_key, is_default DESC, id')
+  return rows.map(toSpec)
+}
+
+/** Thêm/sửa một mức (khoá: sku_key + tên + quy cách). SKU chưa có mặc định thì mức này thành mặc định. */
+export async function saveSkuPack(p: PackSpec): Promise<void> {
+  await initSchema()
+  const [{ n }] = await query('SELECT COUNT(*) AS n FROM sku_pack WHERE sku_key = ? AND is_default = 1 AND NOT (pack_name = ? AND pack_size = ?)', [p.sku_key, p.pack_name, p.pack_size])
+  const makeDefault = p.is_default || Number(n) === 0
+  await batch([
+    ...(makeDefault ? [{ sql: 'UPDATE sku_pack SET is_default = 0 WHERE sku_key = ?', bind: [p.sku_key] }] : []),
+    ...(p.id != null ? [{ sql: 'DELETE FROM sku_pack WHERE id = ?', bind: [p.id] }] : []),
+    {
+      sql: 'INSERT INTO sku_pack (sku_key, sku, pack_name, pack_size, tare_kg, is_default) VALUES (?,?,?,?,?,?) ON CONFLICT(sku_key, pack_name, pack_size) DO UPDATE SET sku = excluded.sku, tare_kg = excluded.tare_kg, is_default = excluded.is_default',
+      bind: [p.sku_key, p.sku, p.pack_name, p.pack_size, p.tare_kg, makeDefault ? 1 : 0],
+    },
+  ])
+}
+
+export async function setDefaultSkuPack(id: number, skuKey: string) {
+  await initSchema()
+  await batch([
+    { sql: 'UPDATE sku_pack SET is_default = 0 WHERE sku_key = ?', bind: [skuKey] },
+    { sql: 'UPDATE sku_pack SET is_default = 1 WHERE id = ?', bind: [id] },
+  ])
+}
+
+/** Xoá một mức; nếu là mặc định thì mức còn lại đầu tiên thành mặc định. */
+export async function deleteSkuPack(id: number, skuKey: string) {
+  await initSchema()
+  await batch([
+    { sql: 'DELETE FROM sku_pack WHERE id = ?', bind: [id] },
+    { sql: 'UPDATE sku_pack SET is_default = 1 WHERE id = (SELECT id FROM sku_pack WHERE sku_key = ? ORDER BY pack_size LIMIT 1) AND NOT EXISTS (SELECT 1 FROM sku_pack WHERE sku_key = ? AND is_default = 1)', bind: [skuKey, skuKey] },
+  ])
+}
+
+/** Nạp file quy cách: thêm mới hoặc cập nhật vỏ; không xoá mức cũ. Dòng đầu của mỗi SKU trong file thành mặc định. */
+export async function mergeSkuPacks(rows: PackSpec[]): Promise<void> {
+  await initSchema()
+  await batch(rows.flatMap((p) => [
+    {
+      sql: 'INSERT INTO sku_pack (sku_key, sku, pack_name, pack_size, tare_kg, is_default) VALUES (?,?,?,?,?,0) ON CONFLICT(sku_key, pack_name, pack_size) DO UPDATE SET sku = excluded.sku, tare_kg = excluded.tare_kg',
+      bind: [p.sku_key, p.sku, p.pack_name, p.pack_size, p.tare_kg],
+    },
+    ...(p.is_default ? [
+      { sql: 'UPDATE sku_pack SET is_default = 0 WHERE sku_key = ?', bind: [p.sku_key] },
+      { sql: 'UPDATE sku_pack SET is_default = 1 WHERE sku_key = ? AND pack_name = ? AND pack_size = ?', bind: [p.sku_key, p.pack_name, p.pack_size] },
+    ] : []),
+  ]))
+}
+
+export async function listSkuTolerances(): Promise<SkuTolerance[]> {
+  await initSchema()
+  const rows = await query('SELECT * FROM sku_tolerance ORDER BY sku_key')
+  return rows.map((r) => ({ sku_key: String(r.sku_key), sku: String(r.sku), tol_pct: r.tol_pct == null ? null : Number(r.tol_pct), tol_kg: r.tol_kg == null ? null : Number(r.tol_kg) }))
+}
+
+/** Ghi đè ngưỡng cho SKU; cả hai null = xoá (dùng ngưỡng chung). */
+export async function setSkuTolerance(t: SkuTolerance) {
+  await initSchema()
+  if (t.tol_pct == null && t.tol_kg == null) await query('DELETE FROM sku_tolerance WHERE sku_key = ?', [t.sku_key])
+  else await query('INSERT OR REPLACE INTO sku_tolerance (sku_key, sku, tol_pct, tol_kg) VALUES (?,?,?,?)', [t.sku_key, t.sku, t.tol_pct, t.tol_kg])
+}
+
+// ---------- Ngưỡng tồn, cảnh báo ----------
+
+const ALERT_SETTINGS_KEY = 'stock_alert'
+const THRESHOLD_FILE_KEY = 'stock_threshold_file'
+
+export async function getAlertSettings(): Promise<StockAlertSettings> {
+  await initSchema()
+  const rows = await query('SELECT value FROM app_settings WHERE key = ?', [ALERT_SETTINGS_KEY])
+  if (!rows.length) return normalizeAlertSettings({})
+  try { return normalizeAlertSettings(JSON.parse(String(rows[0].value))) } catch { return normalizeAlertSettings({}) }
+}
+
+export async function setAlertSettings(s: StockAlertSettings) {
+  await initSchema()
+  await query('INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)', [ALERT_SETTINGS_KEY, JSON.stringify(normalizeAlertSettings(s))])
+}
+
+export async function listThresholds(): Promise<SkuThreshold[]> {
+  await initSchema()
+  return (await query('SELECT * FROM sku_threshold ORDER BY sku')).map((r) => ({
+    sku_key: String(r.sku_key), sku: String(r.sku), min_qty: r.min_qty == null ? null : Number(r.min_qty),
+    max_qty: r.max_qty == null ? null : Number(r.max_qty), note: r.note == null ? '' : String(r.note),
+  }))
+}
+
+/** Nạp file ngưỡng: thay toàn bộ bảng cũ trong một giao dịch. */
+export async function replaceThresholds(rows: SkuThreshold[], fileName: string) {
+  await initSchema()
+  await batch([
+    { sql: 'DELETE FROM sku_threshold' },
+    ...rows.map((t) => ({ sql: 'INSERT OR REPLACE INTO sku_threshold (sku_key, sku, min_qty, max_qty, note) VALUES (?,?,?,?,?)', bind: [t.sku_key, t.sku, t.min_qty, t.max_qty, t.note] })),
+    { sql: 'INSERT OR REPLACE INTO app_settings (key, value) VALUES (?, ?)', bind: [THRESHOLD_FILE_KEY, JSON.stringify({ file_name: fileName, loaded_at: nowStamp() })] },
+  ])
+}
+
+export async function getThresholdFile(): Promise<{ file_name: string; loaded_at: string } | null> {
+  await initSchema()
+  const rows = await query('SELECT value FROM app_settings WHERE key = ?', [THRESHOLD_FILE_KEY])
+  if (!rows.length) return null
+  try { return JSON.parse(String(rows[0].value)) } catch { return null }
+}
+
+export type StockAlerts =
+  | { status: 'no-thresholds'; sources: string[]; settings: StockAlertSettings }
+  | { status: 'no-source'; sources: string[]; settings: StockAlertSettings }
+  | { status: 'ok'; sources: string[]; settings: StockAlertSettings; source: string; loadedAt: string; report: StockAlertReport }
+
+/** Cảnh báo tồn theo ngưỡng, tính lại mỗi lần gọi (không lưu kết quả). */
+export async function getStockAlerts(): Promise<StockAlerts> {
+  await initSchema()
+  const settings = await getAlertSettings()
+  const srcs = await query('SELECT id, name, loaded_at FROM sources ORDER BY name')
+  const sources = srcs.map((s) => String(s.name))
+  const thresholds = await listThresholds()
+  if (!thresholds.length) return { status: 'no-thresholds', sources, settings }
+  const source = resolveAlertSource(settings, sources)
+  const src = srcs.find((s) => String(s.name) === source)
+  if (!source || !src) return { status: 'no-source', sources, settings }
+  const loadedAt = String(src.loaded_at ?? '')
+  const rows = await query('SELECT sku, description, qty_system FROM inventory_rows WHERE source_id = ?', [src.id as number])
+  const picks = await query('SELECT sku, qty, picked_at FROM picks WHERE source = ? AND picked_at >= ?', [source, loadedAt])
+  const lines = await query("SELECT l.pick_order_id, l.sku, l.qty_need FROM pick_order_lines l JOIN pick_orders o ON o.id = l.pick_order_id WHERE o.status = 'open'")
+  const orderPicks = await query("SELECT pick_order_id, sku, qty FROM picks WHERE pick_order_id IN (SELECT id FROM pick_orders WHERE status = 'open')")
+  const str = (v: unknown) => (v == null ? '' : String(v))
+  const report = buildStockReport({
+    rows: rows.map((r) => ({ sku: str(r.sku), description: str(r.description), qty_system: (r.qty_system as number | null) ?? null })),
+    picks: picks.map((p) => ({ sku: str(p.sku), qty: (p.qty as number | null) ?? 0, picked_at: str(p.picked_at) })),
+    loadedAt,
+    open: openRemaining(
+      lines.map((l) => ({ pick_order_id: l.pick_order_id as number, sku: str(l.sku), qty_need: Number(l.qty_need) || 0 })),
+      orderPicks.map((p) => ({ pick_order_id: (p.pick_order_id as number | null) ?? null, sku: str(p.sku), qty: (p.qty as number | null) ?? 0 })),
+    ),
+    thresholds,
+    settings,
+  })
+  return { status: 'ok', sources, settings, source, loadedAt, report }
+}
+
 const toSource =(r: Record<string, unknown>): Source => ({
   id: r.id as number,
   name: r.name as string,
@@ -358,15 +556,106 @@ export async function replaceRows(sourceId: number, rows: StdRow[], meta: { file
 }
 
 /** Số lần lấy và số thao tác sửa/nhập của kỳ hiện tại một nguồn (cho cảnh báo trước khi nạp). */
-export async function getPeriodActivity(src: Source): Promise<{ picks: number; edits: number }> {
+export async function getPeriodActivity(src: Source): Promise<{ picks: number; edits: number; openPeriod: CountPeriod | null; appliedOrigins: number }> {
   await initSchema()
   const picks = await query('SELECT source, period, picked_at FROM picks WHERE source = ?', [src.name])
   const edits = await query('SELECT source, at FROM inventory_edits WHERE source = ?', [src.name])
-  return countPeriodActivity(
+  const base = countPeriodActivity(
     { name: src.name, period: src.period, loaded_at: src.loaded_at },
     picks.map((p) => ({ source: p.source as string | null, period: (p.period as number | null) ?? null, picked_at: p.picked_at as string | null })),
     edits.map((e) => ({ source: String(e.source ?? ''), at: String(e.at ?? '') })),
   )
+  const [open] = (await query('SELECT * FROM count_periods WHERE source_id = ? AND closed_at IS NULL ORDER BY id DESC LIMIT 1', [src.id])).map(toPeriod)
+  let appliedOrigins = 0
+  if (open) {
+    const [r] = await query('SELECT COUNT(DISTINCT origin_lot_id) AS n FROM count_sessions WHERE count_period_id = ? AND split_applied = 1', [open.id])
+    appliedOrigins = Number(r?.n) || 0
+  }
+  return { ...base, openPeriod: open ?? null, appliedOrigins }
+}
+
+// ---------- Kỳ kiểm ----------
+
+export interface CountPeriod { id: number; source_id: number; source: string; file_period: number; name: string; opened_at: string; closed_at: string | null }
+
+const toPeriod = (r: Record<string, unknown>): CountPeriod => ({
+  id: r.id as number, source_id: r.source_id as number, source: String(r.source ?? ''), file_period: Number(r.file_period) || 1,
+  name: String(r.name ?? ''), opened_at: String(r.opened_at ?? ''), closed_at: r.closed_at == null ? null : String(r.closed_at),
+})
+
+export const defaultPeriodName = (d = new Date()) => {
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `Kiểm kê ${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()}`
+}
+
+/** Mở kỳ kiểm: đóng kỳ mở cũ của nguồn, ghi kỳ mới + ảnh chụp trong một giao dịch. UI phải xác nhận trước khi đóng kỳ cũ. */
+export async function openCountPeriod(src: Source, name?: string): Promise<number> {
+  await initSchema()
+  const str = (v: unknown) => (v == null ? '' : String(v))
+  const raw = await query('SELECT * FROM inventory_rows WHERE source_id = ?', [src.id])
+  const snap = snapshotLines(raw.map((r) => ({
+    lot_id: (r.lot_id as number | null) ?? null, origin_lot_id: (r.origin_lot_id as number | null) ?? null,
+    sku: str(r.sku), description: str(r.description), uom_raw: str(r.uom_raw), warehouse: str(r.warehouse), category: str(r.category),
+    location: str(r.location), batch_no: str(r.batch_no), manuf_date: str(r.manuf_date), receive_date: str(r.receive_date),
+    expiry_date: str(r.expiry_date), condition: str(r.condition), qty_system: (r.qty_system as number | null) ?? null,
+  })))
+  const [cur] = await query('SELECT period FROM sources WHERE id = ?', [src.id])
+  const lineSql = (l: SnapshotLine) => ({
+    sql: `INSERT INTO count_period_lines (count_period_id, origin_lot_id, sku, description, uom_raw, warehouse, category, location, batch_no, manuf_date, receive_date, expiry_date, condition, qty_system)
+          VALUES ((SELECT MAX(id) FROM count_periods), ?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+    bind: [l.origin_lot_id, l.sku, l.description, l.uom_raw, l.warehouse, l.category, l.location, l.batch_no, l.manuf_date, l.receive_date, l.expiry_date, l.condition, l.qty_system] as SqlBind,
+  })
+  await batch([
+    closeOpenPeriodSql(src.id),
+    { sql: 'INSERT INTO count_periods (source_id, source, file_period, name, opened_at) VALUES (?,?,?,?,?)', bind: [src.id, src.name, Number(cur?.period) || src.period, name?.trim() || defaultPeriodName(), nowStamp()] },
+    ...snap.map(lineSql),
+  ])
+  const [{ id }] = await query('SELECT MAX(id) AS id FROM count_periods')
+  return id as number
+}
+
+export async function listCountPeriods(): Promise<CountPeriod[]> {
+  await initSchema()
+  return (await query('SELECT * FROM count_periods ORDER BY id DESC')).map(toPeriod)
+}
+
+export async function getPeriodLines(periodId: number): Promise<(SnapshotLine & { id: number })[]> {
+  await initSchema()
+  return (await query('SELECT * FROM count_period_lines WHERE count_period_id = ? ORDER BY id', [periodId])) as unknown as (SnapshotLine & { id: number })[]
+}
+
+/**
+ * Chốt vị trí: tách dòng gốc `origin` theo các phần đếm chưa chốt của kỳ, đặt split_applied = 1 và ghi nhật ký
+ * (kind split), tất cả trong một giao dịch. Không có phần mới thì không đổi gì. Ném lỗi nếu kỳ đã đóng / khác kỳ file.
+ */
+export async function applyCountSplit(periodId: number, origin: number): Promise<{ over: number; remainder: number; applied: boolean }> {
+  await initSchema()
+  const [p] = (await query('SELECT * FROM count_periods WHERE id = ?', [periodId])).map(toPeriod)
+  if (!p) throw new Error('Không tìm thấy kỳ kiểm')
+  if (p.closed_at) throw new Error('Kỳ kiểm đã đóng, không chốt được')
+  const [s] = await query('SELECT period FROM sources WHERE id = ?', [p.source_id])
+  if (!s || (Number(s.period) || 1) !== p.file_period) throw new Error('File tồn đã được nạp lại sau khi mở kỳ kiểm, không chốt được')
+  const parts = await query('SELECT id, location, count_location, qty_counted, counted_at FROM count_sessions WHERE count_period_id = ? AND origin_lot_id = ? AND split_applied = 0 ORDER BY counted_at, id', [periodId, origin])
+  if (!parts.length) return { over: 0, remainder: 0, applied: false }
+  const rows = (await query(
+    `SELECT r.*, s.name AS source FROM inventory_rows r JOIN sources s ON s.id = r.source_id WHERE r.source_id = ?
+       AND r.sku = (SELECT sku FROM inventory_rows WHERE source_id = ? AND lot_id = ?)`, [p.source_id, p.source_id, origin])) as unknown as EditRow[]
+  const base = rows.find((r) => r.lot_id === origin)
+  if (!base) throw new Error('Không còn dòng tồn gốc để tách')
+  const picked = await getPickedByLot(base.sku)
+  const partsIn: CountPartIn[] = parts.map((r) => ({
+    location: String(r.location ?? ''), count_location: r.count_location == null ? null : String(r.count_location),
+    qty_counted: Number(r.qty_counted) || 0, counted_at: String(r.counted_at ?? ''),
+  }))
+  const plan = planCountSplit(base, partsIn, rows, picked)
+  if (!plan.ok) throw new Error(plan.error)
+  const ids = parts.map((r) => r.id as number)
+  await batch([
+    ...editOpsToSql(plan.ops),
+    { sql: `UPDATE count_sessions SET split_applied = 1 WHERE id IN (${ids.map(() => '?').join(',')})`, bind: ids },
+    ...(plan.ops.length ? [editLogSql(plan.log)] : []),
+  ])
+  return { over: plan.over, remainder: plan.remainder, applied: true }
 }
 
 /** Nạp file khối lượng: thay hoàn toàn bảng cũ. */
@@ -415,7 +704,7 @@ export async function searchSkus(term: string, limit = 8): Promise<SkuHit[]> {
   )) as SkuHit[]
 }
 
-export type SkuRow = InvRow & { source: string; lot_id: number | null }
+export type SkuRow = InvRow & { source: string; lot_id: number | null; origin_lot_id: number | null }
 
 export async function getRowsBySku(sku: string): Promise<SkuRow[]> {
   await initSchema()
@@ -442,6 +731,13 @@ export async function setUom(key: string, label: string) {
 export async function deleteUom(key: string) {
   await initSchema()
   await query('DELETE FROM uom_map WHERE key = ?', [key])
+}
+
+/** SKU + mô tả trong dữ liệu tồn (gợi ý khi nhập quy cách). */
+export async function distinctSkus(): Promise<{ sku: string; description: string }[]> {
+  await initSchema()
+  const rows = await query("SELECT sku, MAX(description) AS description FROM inventory_rows WHERE sku IS NOT NULL AND sku <> '' GROUP BY sku ORDER BY sku")
+  return rows.map((r) => ({ sku: String(r.sku), description: r.description == null ? '' : String(r.description) }))
 }
 
 export async function distinctUomRaw(): Promise<string[]> {
@@ -501,10 +797,10 @@ export function editOpsToSql(ops: EditOp[]): { sql: string; bind?: SqlBind }[] {
     if (o.op === 'repoint_picks') return [{ sql: 'UPDATE picks SET lot_id = ? WHERE lot_id = ?', bind: [o.to, o.from] }]
     if (o.op === 'insert') {
       // lot_id mới: tăng lot_counter (không tái dùng) rồi lấy giá trị, trong cùng giao dịch
-      const c = ['source_id', ...STD_FIELDS, 'lot_id']
+      const c = ['source_id', ...STD_FIELDS, 'lot_id', 'origin_lot_id']
       return [
         { sql: 'UPDATE lot_counter SET n = n + 1 WHERE id = 1' },
-        { sql: `INSERT INTO inventory_rows (${c.join(',')}) VALUES (?,${STD_FIELDS.map(() => '?').join(',')},(SELECT n FROM lot_counter WHERE id = 1))`, bind: [o.source_id, ...STD_FIELDS.map((f) => o.row[f])] as SqlBind },
+        { sql: `INSERT INTO inventory_rows (${c.join(',')}) VALUES (?,${STD_FIELDS.map(() => '?').join(',')},(SELECT n FROM lot_counter WHERE id = 1),?)`, bind: [o.source_id, ...STD_FIELDS.map((f) => o.row[f]), o.origin_lot_id ?? null] as SqlBind },
       ]
     }
     const keys = Object.keys(o.set).filter((k) => cols.has(k)) as StdField[]

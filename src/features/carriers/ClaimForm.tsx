@@ -1,3 +1,4 @@
+import { ClearableInput } from '../../shared/ui/ClearableInput'
 import { useState } from 'react'
 import { Button, Card, Field, inputClass, Notice } from '../../shared/ui/ui'
 import { carrierErr, claimCarrier } from './api'
@@ -34,7 +35,7 @@ export function ClaimForm({ carrier, onDone, onCancel }: { carrier: Carrier; onD
         <h2 className="text-lg font-semibold">Claim: {carrier.name}</h2>
         <Notice>Gửi SĐT hoặc email công ty để admin xác minh bạn là chủ nhà vận tải này.</Notice>
         <Field label="SĐT / email công ty *">
-          <input className={inputClass} required maxLength={200} value={contact} onChange={(e) => setContact(e.target.value)} />
+          <ClearableInput className={inputClass} required maxLength={200} value={contact} onChange={(e) => setContact(e.target.value)} />
         </Field>
         <Field label="Ghi chú">
           <textarea className={inputClass} rows={3} maxLength={1000} value={note} onChange={(e) => setNote(e.target.value)} />

@@ -1,3 +1,4 @@
+import { ClearableInput } from '../../shared/ui/ClearableInput'
 import { useState, type ReactNode } from 'react'
 import { Button, Field, inputClass, Notice } from '../../shared/ui/ui'
 import { errText } from './api'
@@ -50,7 +51,7 @@ export function NoteAction({
     >
       {children}
       <Field label={label}>
-        <input className={inputClass} maxLength={1000} placeholder={placeholder} required={required} value={note} onChange={(e) => setNote(e.target.value)} />
+        <ClearableInput className={inputClass} maxLength={1000} placeholder={placeholder} required={required} value={note} onChange={(e) => setNote(e.target.value)} />
       </Field>
       <Button type="submit" kind={kind} disabled={busy} className="w-full sm:w-auto">
         {button}

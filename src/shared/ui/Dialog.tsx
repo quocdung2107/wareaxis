@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
+import { ClearableInput } from './ClearableInput.tsx'
 
 type Opts = {
   message: string
@@ -34,7 +35,7 @@ function DialogView({ opts, done }: { opts: Opts; done: (v: string | boolean | n
       <div role="dialog" aria-modal="true" className="w-full max-w-sm space-y-4 rounded-xl bg-white p-4 shadow-xl">
         <p className="whitespace-pre-line text-base text-slate-900">{opts.message}</p>
         {opts.input && (
-          <input
+          <ClearableInput wrapClass="block"
             ref={inputRef}
             autoFocus
             type="text"

@@ -4,6 +4,7 @@ import { getPickedByLot, nowLocal, skuKey } from '../../shared/inventory/history
 import { planReceive, type ReceiveLine, type ReceivePlan } from '../../shared/inventory/receive.ts'
 import { applyReceivePlan, getRows, listSources, searchSkus, type SkuHit } from '../../shared/inventory/repo.ts'
 import { Button, Card, Field, inputClass, Notice, useLoad } from '../../shared/ui/ui.tsx'
+import { ClearableInput } from '../../shared/ui/ClearableInput.tsx'
 
 interface Line { sku: string; qty: string; location: string; batch_no: string; manuf_date: string; receive_date: string; expiry_date: string; description: string; uom_raw: string }
 const blank = (): Line => ({ sku: '', qty: '', location: '', batch_no: '', manuf_date: '', receive_date: '', expiry_date: '', description: '', uom_raw: '' })
@@ -21,7 +22,7 @@ function SkuInput({ value, onChange, onPick }: { value: string; onChange: (v: st
   }, [value])
   return (
     <div className="relative">
-      <input className={inputClass} value={value} placeholder="SKU" onChange={(e) => { onChange(e.target.value); setOpen(true) }} onBlur={() => setTimeout(() => setOpen(false), 150)} />
+      <ClearableInput wrapClass="block" className={inputClass} value={value} placeholder="SKU" onChange={(e) => { onChange(e.target.value); setOpen(true) }} onBlur={() => setTimeout(() => setOpen(false), 150)} />
       {open && value.trim() && hits.length > 0 && (
         <ul className="absolute z-10 mt-1 max-h-56 w-full overflow-y-auto rounded-lg border border-slate-300 bg-white shadow">
           {hits.map((h) => (
@@ -115,14 +116,14 @@ export default function ReceivePage() {
           </div>
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
             <Field label="SKU"><SkuInput value={l.sku} onChange={(v) => setLine(i, { sku: v })} onPick={(h) => setLine(i, { sku: h.sku, description: h.description })} /></Field>
-            <Field label="Số lượng"><input className={inputClass} inputMode="decimal" value={l.qty} onChange={(e) => setLine(i, { qty: e.target.value })} /></Field>
-            <Field label="Location"><input className={inputClass} value={l.location} onChange={(e) => setLine(i, { location: e.target.value })} /></Field>
-            <Field label="BatchNo"><input className={inputClass} value={l.batch_no} onChange={(e) => setLine(i, { batch_no: e.target.value })} /></Field>
-            <Field label="Ngày SX"><input className={inputClass} placeholder="YYYY-MM-DD" value={l.manuf_date} onChange={(e) => setLine(i, { manuf_date: e.target.value })} /></Field>
-            <Field label="Ngày nhập (bỏ trống = hôm nay)"><input className={inputClass} placeholder="YYYY-MM-DD" value={l.receive_date} onChange={(e) => setLine(i, { receive_date: e.target.value })} /></Field>
-            <Field label="Hạn dùng"><input className={inputClass} placeholder="YYYY-MM-DD" value={l.expiry_date} onChange={(e) => setLine(i, { expiry_date: e.target.value })} /></Field>
-            <Field label="Mô tả (bắt buộc với SKU mới)"><input className={inputClass} value={l.description} onChange={(e) => setLine(i, { description: e.target.value })} /></Field>
-            <Field label="ĐVT (bắt buộc với SKU mới)"><input className={inputClass} value={l.uom_raw} onChange={(e) => setLine(i, { uom_raw: e.target.value })} /></Field>
+            <Field label="Số lượng"><ClearableInput wrapClass="block" className={inputClass} inputMode="decimal" value={l.qty} onChange={(e) => setLine(i, { qty: e.target.value })} /></Field>
+            <Field label="Location"><ClearableInput wrapClass="block" className={inputClass} value={l.location} onChange={(e) => setLine(i, { location: e.target.value })} /></Field>
+            <Field label="BatchNo"><ClearableInput wrapClass="block" className={inputClass} value={l.batch_no} onChange={(e) => setLine(i, { batch_no: e.target.value })} /></Field>
+            <Field label="Ngày SX"><ClearableInput wrapClass="block" className={inputClass} placeholder="YYYY-MM-DD" value={l.manuf_date} onChange={(e) => setLine(i, { manuf_date: e.target.value })} /></Field>
+            <Field label="Ngày nhập (bỏ trống = hôm nay)"><ClearableInput wrapClass="block" className={inputClass} placeholder="YYYY-MM-DD" value={l.receive_date} onChange={(e) => setLine(i, { receive_date: e.target.value })} /></Field>
+            <Field label="Hạn dùng"><ClearableInput wrapClass="block" className={inputClass} placeholder="YYYY-MM-DD" value={l.expiry_date} onChange={(e) => setLine(i, { expiry_date: e.target.value })} /></Field>
+            <Field label="Mô tả (bắt buộc với SKU mới)"><ClearableInput wrapClass="block" className={inputClass} value={l.description} onChange={(e) => setLine(i, { description: e.target.value })} /></Field>
+            <Field label="ĐVT (bắt buộc với SKU mới)"><ClearableInput wrapClass="block" className={inputClass} value={l.uom_raw} onChange={(e) => setLine(i, { uom_raw: e.target.value })} /></Field>
           </div>
         </Card>
       ))}
