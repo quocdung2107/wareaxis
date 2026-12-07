@@ -10,12 +10,12 @@ import type { StdRow } from '../excel/reader.ts'
 import { skuKey } from './history.ts'
 import type { InvRow } from './sheet.ts'
 
-export type EditRow = InvRow & { source: string; lot_id?: number | null } // source = tên nguồn (khớp picks.source)
+export type EditRow = InvRow & { source: string; lot_id?: number | null; origin_lot_id?: number | null } // source = tên nguồn (khớp picks.source)
 export type PickedMap = Map<number, number> // lot_id -> đã lấy (của một SKU)
 
 export type EditOp =
   | { op: 'update'; id: number; set: Partial<StdRow> }
-  | { op: 'insert'; source_id: number; row: StdRow }
+  | { op: 'insert'; source_id: number; row: StdRow; origin_lot_id?: number | null } // origin_lot_id: gốc của dòng tách (null = dòng gốc)
   | { op: 'delete'; id: number }
   | { op: 'repoint_picks'; from: number; to: number } // gộp: picks.lot_id của lô bị xoá -> lô giữ lại
 
@@ -56,6 +56,9 @@ export function normDate(s: string | null | undefined): string | null {
   if (dt.getUTCFullYear() !== +y || dt.getUTCMonth() !== +m - 1 || dt.getUTCDate() !== +d) return null
   return `${y}-${pad(m)}-${pad(d)}`
 }
+
+/** Gốc của dòng: origin_lot_id nếu đã là dòng tách, không thì chính lot_id. */
+export const originOf = (r: { lot_id?: number | null; origin_lot_id?: number | null }): number | null => r.origin_lot_id ?? r.lot_id ?? null
 
 const snap = (r: EditRow, picked: PickedMap): RowSnap => ({
   id: r.id, lot_id: r.lot_id ?? null, location: t(r.location), batch_no: t(r.batch_no), manuf_date: t(r.manuf_date), qty: rowEstimate(r, picked),
@@ -119,7 +122,7 @@ export function planMove(row: EditRow, qty: number, toLocation: string, all: Edi
     ops.push({ op: 'update', id: target.id, set: { qty_system: r6(tq + pickedOf(picked, target)) } })
     after.push({ ...snap(target, picked), qty: tq })
   } else {
-    ops.push({ op: 'insert', source_id: row.source_id, row: cloneRow(row, { location: to, batch_no: batch, manuf_date: manuf, qty_system: qty }) })
+    ops.push({ op: 'insert', source_id: row.source_id, origin_lot_id: originOf(row), row: cloneRow(row, { location: to, batch_no: batch, manuf_date: manuf, qty_system: qty }) })
     after.push({ location: to, batch_no: batch, manuf_date: manuf, qty })
   }
   return { ok: true, ops, log: { kind: 'move', sku: row.sku, source: row.source, before, after } }
@@ -147,7 +150,7 @@ export function planSplit(row: EditRow, parts: PartInput[], picked: PickedMap): 
   norm.forEach((p, i) => {
     const qs = i === 0 ? r6(p.qty + pickedOf(picked, row)) : p.qty
     if (i === 0) ops.push({ op: 'update', id: row.id, set: { location: p.location, batch_no: p.batch_no, manuf_date: p.manuf_date, qty_system: qs } })
-    else ops.push({ op: 'insert', source_id: row.source_id, row: cloneRow(row, { ...p, qty_system: qs }) })
+    else ops.push({ op: 'insert', source_id: row.source_id, origin_lot_id: originOf(row), row: cloneRow(row, { ...p, qty_system: qs }) })
   })
   const after = norm.map((p, i): RowSnap => ({ ...(i === 0 ? { id: row.id, lot_id: row.lot_id ?? null } : {}), location: p.location, batch_no: p.batch_no, manuf_date: p.manuf_date, qty: p.qty }))
   return { ok: true, ops, log: { kind: 'split', sku: row.sku, source: row.source, before: [snap(row, picked)], after } }
@@ -185,4 +188,96 @@ export function planMerge(rows: EditRow[], location: string, picked: PickedMap):
   ]
   const after: RowSnap = { id: first.id, lot_id: first.lot_id ?? null, location: loc, batch_no: batch, manuf_date: t(first.manuf_date), qty: total }
   return { ok: true, ops, log: { kind: 'merge', sku: first.sku, source: first.source, before: rows.map((r) => snap(r, picked)), after: [after] } }
+}
+
+/** Một phần đếm chưa chốt (từ count_sessions của kỳ kiểm). */
+export interface CountPartIn { location: string; count_location?: string | null; qty_counted: number; counted_at: string }
+
+export type CountSplitPlan =
+  | { ok: true; ops: EditOp[]; log: EditLog; over: number; remainder: number }
+  | { ok: false; error: string }
+
+/**
+ * Chốt vị trí: tách dòng gốc `base` theo các phần đếm chưa chốt. `all` = các dòng cùng SKU (tìm dòng đích).
+ * Không tăng tồn: đếm > tồn thì phần đếm muộn nhất bị giảm (over = số dư). Phần còn lại (remainder) ở dòng gốc.
+ */
+export function planCountSplit(base: EditRow, parts: CountPartIn[], all: EditRow[], picked: PickedMap): CountSplitPlan {
+  const est = rowEstimate(base, picked)
+  if (!(est > 0)) return { ok: false, error: `Tồn ước tính của dòng gốc (${est}) không dương, không tách được` }
+  const baseLoc = t(base.location)
+  const groups = new Map<string, { loc: string; qty: number; at: string; alloc: number }>()
+  for (const p of parts) {
+    if (!Number.isFinite(p.qty_counted) || !(p.qty_counted > 0)) continue
+    const loc = t(p.count_location) || t(p.location)
+    const g = groups.get(loc)
+    if (g) {
+      g.qty = r6(g.qty + p.qty_counted)
+      if (p.counted_at < g.at) g.at = p.counted_at
+    } else groups.set(loc, { loc, qty: p.qty_counted, at: p.counted_at, alloc: 0 })
+  }
+  const order = [...groups.values()].sort((a, b) =>
+    a.loc === baseLoc ? -1 : b.loc === baseLoc ? 1 : a.at < b.at ? -1 : a.at > b.at ? 1 : 0)
+  let left = est
+  let counted = 0
+  for (const g of order) {
+    counted = r6(counted + g.qty)
+    g.alloc = Math.min(g.qty, left)
+    left = r6(left - g.alloc)
+  }
+  const over = r6(Math.max(0, counted - est))
+  const moves = order.filter((g) => g.loc !== baseLoc && g.alloc > 0)
+  const remainder = r6(est - moves.reduce((s, g) => s + g.alloc, 0))
+  const before = [snap(base, picked)]
+  if (!moves.length) {
+    return { ok: true, ops: [], over, remainder, log: { kind: 'split', sku: base.sku, source: base.source, before, after: before } }
+  }
+
+  const origin = originOf(base)
+  const batch = t(base.batch_no)
+  const manuf = t(base.manuf_date)
+  const ops: EditOp[] = []
+  const after: RowSnap[] = []
+  const targetOf = (loc: string) =>
+    all.find(
+      (a) => a.id !== base.id && a.source_id === base.source_id && skuKey(a.sku) === skuKey(base.sku) && originOf(a) === origin && sameLot(a, loc, batch, manuf),
+    )
+  let rest = moves
+  if (remainder > 0) {
+    ops.push({ op: 'update', id: base.id, set: { qty_system: r6(remainder + pickedOf(picked, base)) } })
+    after.push({ ...snap(base, picked), qty: remainder })
+  } else {
+    // Dòng gốc hết phần còn lại: chuyển nó sang vị trí chưa có dòng cùng gốc (tránh tạo dòng trùng).
+    const first = moves.find((g) => !targetOf(g.loc))
+    if (first) {
+      ops.push({ op: 'update', id: base.id, set: { location: first.loc, qty_system: r6(first.alloc + pickedOf(picked, base)) } })
+      after.push({ id: base.id, lot_id: base.lot_id ?? null, location: first.loc, batch_no: batch, manuf_date: manuf, qty: first.alloc })
+      rest = moves.filter((g) => g !== first)
+    } else {
+      // Mọi vị trí đều đã có dòng cùng gốc: gộp dòng gốc vào dòng đích của phần đầu (như planMerge).
+      const [g0, ...others] = moves
+      const target = targetOf(g0.loc)!
+      before.push(snap(target, picked))
+      const tq = r6(rowEstimate(target, picked) + g0.alloc)
+      const repoint = base.lot_id != null && target.lot_id != null && base.lot_id !== target.lot_id
+      const tPicked = r6(pickedOf(picked, target) + (repoint ? pickedOf(picked, base) : 0))
+      ops.push({ op: 'update', id: target.id, set: { qty_system: r6(tq + tPicked) } })
+      if (repoint) ops.push({ op: 'repoint_picks', from: base.lot_id!, to: target.lot_id! })
+      ops.push({ op: 'delete', id: base.id })
+      after.push({ ...snap(target, picked), qty: tq })
+      rest = others
+    }
+  }
+  for (const g of rest) {
+    const target = targetOf(g.loc)
+    if (target) {
+      before.push(snap(target, picked))
+      const tq = r6(rowEstimate(target, picked) + g.alloc)
+      ops.push({ op: 'update', id: target.id, set: { qty_system: r6(tq + pickedOf(picked, target)) } })
+      after.push({ ...snap(target, picked), qty: tq })
+    } else {
+      ops.push({ op: 'insert', source_id: base.source_id, origin_lot_id: origin, row: cloneRow(base, { location: g.loc, batch_no: batch, manuf_date: manuf, qty_system: g.alloc }) })
+      after.push({ location: g.loc, batch_no: batch, manuf_date: manuf, qty: g.alloc })
+    }
+  }
+  return { ok: true, ops, over, remainder, log: { kind: 'split', sku: base.sku, source: base.source, before, after } }
 }

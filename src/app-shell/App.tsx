@@ -1,4 +1,5 @@
 import { lazy, Suspense, useEffect, useState, type ComponentType } from 'react'
+import { dbReady } from '../shared/db/client.ts'
 import { Icon, type IconName } from '../shared/ui/icons.tsx'
 import { useAppMode } from './appMode'
 import UserMenu from './UserMenu'
@@ -32,6 +33,7 @@ const TABS: { id: TabId; label: string; icon: IconName }[] = [
 const TOOLS: { group: string; path: string; title: string; hint: string; icon: IconName; page: ComponentType }[] = [
   { group: 'Dữ liệu', path: 'data', title: 'Nạp dữ liệu', hint: 'Nạp file Excel/CSV từ WMS, MISA; quản lý nguồn', icon: 'download', page: lazy(() => import('../features/data/DataPage.tsx')) },
   { group: 'Kiểm đếm', path: 'kiem-kho', title: 'Kiểm kho', hint: 'Phiếu kiểm A4 theo dãy kệ, xem trên điện thoại', icon: 'clipboard', page: lazy(() => import('../features/inventory-check/InventoryCheckPage.tsx')) },
+  { group: 'Kiểm đếm', path: 'quy-cach', title: 'Quy cách kiểm', hint: 'Kg/bao, vỏ phi, ngưỡng lệch: kiểm theo bao nguyên + cân lẻ', icon: 'scale', page: lazy(() => import('../features/pack-settings/PackSettingsPage.tsx')) },
   { group: 'Kiểm đếm', path: 'tra-sku', title: 'Tra SKU', hint: 'Gõ SKU, xem mọi vị trí, lô, ngày, tình trạng', icon: 'search', page: lazy(() => import('../features/sku-lookup/SkuLookupPage.tsx')) },
   { group: 'Lấy hàng', path: 'don-picking', title: 'Lệnh lấy hàng', hint: 'Tạo lệnh PK, lấy hàng theo đơn, theo dõi tiến độ', icon: 'receipt', page: lazy(() => import('../features/pick-orders/PickOrdersPage.tsx')) },
   { group: 'Lấy hàng', path: 'outbound', title: 'Xuất kho', hint: 'Đơn xuất -> phân bổ FEFO -> wave lấy hàng -> đóng gói -> giao -> trả hàng (hàng theo lô)', icon: 'truck', page: lazy(() => import('../features/outbound/OutboundPage.tsx')) },
@@ -42,6 +44,7 @@ const TOOLS: { group: string; path: string; title: string; hint: string; icon: I
   { group: 'Dữ liệu', path: 'nhap-hang', title: 'Nhập hàng', hint: 'Nhập tay hàng về: cộng vào dòng có sẵn hoặc thêm dòng mới', icon: 'box', page: lazy(() => import('../features/receive/ReceivePage.tsx')) },
   { group: 'Dữ liệu', path: 'purchase-orders', title: 'Đơn mua hàng', hint: 'PO -> nhận hàng -> QC -> cất lên kệ (sổ cái theo lô)', icon: 'receipt', page: lazy(() => import('../features/purchase-orders/PurchaseOrdersPage.tsx')) },
   { group: 'Dữ liệu', path: 'kho-vi-tri', title: 'Kho & vị trí', hint: 'Kho, khu, vị trí lưu trữ: loại vị trí, thứ tự lấy hàng', icon: 'box', page: lazy(() => import('../features/locations/LocationsPage.tsx')) },
+  { group: 'Dữ liệu', path: 'nguong-ton', title: 'Ngưỡng tồn', hint: 'Tối thiểu / Tối đa theo SKU, cảnh báo hết, sắp hết, tồn nhiều', icon: 'alert', page: lazy(() => import('../features/stock-alert/ThresholdPage.tsx')) },
   { group: 'Dữ liệu', path: 'khach-hang', title: 'Khách hàng', hint: 'Danh sách khách: mã, địa chỉ giao, Sup, SĐT', icon: 'users', page: lazy(() => import('../features/customers/CustomersPage.tsx')) },
   { group: 'Dữ liệu', path: 'dvt', title: 'Đơn vị tính', hint: 'Gom CAI / CÁI / Cái về một tên', icon: 'scale', page: lazy(() => import('../features/settings/UomPage.tsx')) },
   { group: 'Hệ thống', path: 'federation', title: 'Liên kho', hint: 'Khoá liên kho + chính sách chia sẻ + cổng tra tồn của nhiều kho (chỉ đọc, qua VPN)', icon: 'users', page: lazy(() => import('../features/federation/FederationPage.tsx')) },
@@ -94,6 +97,10 @@ export default function App() {
   const online = useOnline()
   // Hai "tài khoản" Kho ↔ Vận tải (UI v2 A2): chỉ một mode active.
   const [mode, setMode] = useAppMode()
+  const [tempOnly, setTempOnly] = useState(false)
+  useEffect(() => {
+    dbReady.then((r) => setTempOnly(!r.persistent), () => {})
+  }, [])
   const [profileSignal, setProfileSignal] = useState(0)
   // UI-7: khối thực thể ở header Vận tải (tên đơn vị + vai đang chọn) —
   // FreightPage báo lên mỗi khi hồ sơ/thực thể đổi (cùng cơ chế
@@ -257,7 +264,12 @@ export default function App() {
             <Icon name="dot" size={10} />
             {online ? 'Trực tuyến' : 'Ngoại tuyến'}
           </span>
-          <UserMenu
+          {tempOnly && (
+            <a href="#/data" className="inline-flex min-h-8 items-center rounded-full bg-amber-100 px-3 text-sm font-medium text-amber-900">
+              Lưu tạm
+            </a>
+          )}
+                    <UserMenu
             mode={mode}
             onSwitchMode={setMode}
             onOpenTerms={() => {

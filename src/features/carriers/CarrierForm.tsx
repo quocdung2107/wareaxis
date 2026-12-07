@@ -1,3 +1,4 @@
+import { ClearableInput } from '../../shared/ui/ClearableInput'
 import { useState } from 'react'
 import { Button, Card, Field, inputClass, Notice } from '../../shared/ui/ui'
 import { addCarrier, carrierErr, suggestCarrierUpdate, updateOwnCarrier, type CarrierInput } from './api'
@@ -61,26 +62,26 @@ export function CarrierForm({ carrier, direct, onDone, onCancel }: { carrier?: C
         <h2 className="text-lg font-semibold">{carrier ? `${direct ? 'Sửa' : 'Đề xuất sửa'}: ${carrier.name}` : 'Thêm nhà vận tải'}</h2>
         {carrier && !direct && <Notice>Đề xuất được gửi cho admin duyệt; thông tin hiện tại chưa đổi.</Notice>}
         <Field label="Tên *">
-          <input className={inputClass} required maxLength={120} value={f.name} onChange={set('name')} />
+          <ClearableInput className={inputClass} required maxLength={120} value={f.name} onChange={set('name')} />
         </Field>
         <Field label="Mô tả">
           <textarea className={inputClass} rows={3} maxLength={1000} value={f.description} onChange={set('description')} />
         </Field>
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Khu vực (cách nhau bằng dấu phẩy)">
-            <input className={inputClass} value={f.regions} onChange={set('regions')} />
+            <ClearableInput className={inputClass} value={f.regions} onChange={set('regions')} />
           </Field>
           <Field label="Loại xe (cách nhau bằng dấu phẩy)">
-            <input className={inputClass} value={f.vehicles} onChange={set('vehicles')} />
+            <ClearableInput className={inputClass} value={f.vehicles} onChange={set('vehicles')} />
           </Field>
           <Field label="Số điện thoại">
-            <input className={inputClass} type="tel" inputMode="tel" value={f.phone} onChange={set('phone')} />
+            <ClearableInput className={inputClass} type="tel" inputMode="tel" value={f.phone} onChange={set('phone')} />
           </Field>
           <Field label="Zalo">
-            <input className={inputClass} value={f.zalo} onChange={set('zalo')} />
+            <ClearableInput className={inputClass} value={f.zalo} onChange={set('zalo')} />
           </Field>
           <Field label="Email">
-            <input className={inputClass} type="email" value={f.email} onChange={set('email')} />
+            <ClearableInput className={inputClass} type="email" value={f.email} onChange={set('email')} />
           </Field>
         </div>
         {err && <Notice kind="error">{err}</Notice>}

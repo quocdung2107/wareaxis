@@ -1,3 +1,4 @@
+import { ClearableInput } from '../../shared/ui/ClearableInput'
 import { useState } from 'react'
 import { Button, Card, Field, inputClass, Notice } from '../../shared/ui/ui'
 import { errText, rpc } from './api'
@@ -84,7 +85,7 @@ export function Members({ ctx }: { ctx: GroupCtx }) {
           >
             <h2 className="text-lg font-semibold">Thêm thành viên</h2>
             <Field label="Email hoặc số điện thoại (người đó đã đăng nhập app ít nhất một lần)">
-              <input className={inputClass} required value={ident} onChange={(e) => setIdent(e.target.value)} />
+              <ClearableInput className={inputClass} required value={ident} onChange={(e) => setIdent(e.target.value)} />
             </Field>
             <RoleBoxes value={roles} onChange={setRoles} />
             <Button type="submit" kind="primary" disabled={!ident.trim()}>

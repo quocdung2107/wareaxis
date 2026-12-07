@@ -3,6 +3,7 @@ import { NoDataNotice, useSourceRows } from '../../shared/inventory/hooks.tsx'
 import { distinct, naturalCompare } from '../../shared/inventory/sheet.ts'
 import { Code, type CodeType } from '../../shared/ui/Code.tsx'
 import { Button, Card, Field, inputClass, printPage, usePersisted } from '../../shared/ui/ui.tsx'
+import { ClearableInput } from '../../shared/ui/ClearableInput.tsx'
 
 type FieldKey = 'sku' | 'location' | 'batch_no'
 const FIELD_NAMES: Record<FieldKey, string> = { sku: 'SKU', location: 'Vị trí', batch_no: 'Batch No' }
@@ -64,7 +65,7 @@ export default function BarcodePage() {
                 </select>
               </Field>
               <Field label="Lọc (chứa…)">
-                <input className={inputClass} value={filter} onChange={(e) => setFilter(e.target.value)} />
+                <ClearableInput wrapClass="block" className={inputClass} value={filter} onChange={(e) => setFilter(e.target.value)} />
               </Field>
             </div>
           )

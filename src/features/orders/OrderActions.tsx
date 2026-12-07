@@ -1,3 +1,4 @@
+import { ClearableInput } from '../../shared/ui/ClearableInput'
 import { useState } from 'react'
 import { Card, Button, Field, inputClass, Notice } from '../../shared/ui/ui'
 import { errText } from './api'
@@ -38,10 +39,10 @@ export function OrderActions({ ctx, order, act }: { ctx: GroupCtx; order: Order;
                 onChange={(code, c) => setCust({ name: c ? c.name : (cust?.name ?? order.customer_name), addr: c ? c.address : (cust?.addr ?? order.customer_address), code })}
               />
               <Field label="Người đặt hàng">
-                <input className={inputClass} maxLength={100} value={cust?.name ?? order.customer_name} onChange={(e) => setCust({ name: e.target.value, addr: cust?.addr ?? order.customer_address, code: cust?.code ?? order.customer_code ?? '' })} />
+                <ClearableInput className={inputClass} maxLength={100} value={cust?.name ?? order.customer_name} onChange={(e) => setCust({ name: e.target.value, addr: cust?.addr ?? order.customer_address, code: cust?.code ?? order.customer_code ?? '' })} />
               </Field>
               <Field label="Địa chỉ đặt hàng">
-                <input className={inputClass} maxLength={300} value={cust?.addr ?? order.customer_address} onChange={(e) => setCust({ name: cust?.name ?? order.customer_name, addr: e.target.value, code: cust?.code ?? order.customer_code ?? '' })} />
+                <ClearableInput className={inputClass} maxLength={300} value={cust?.addr ?? order.customer_address} onChange={(e) => setCust({ name: cust?.name ?? order.customer_name, addr: e.target.value, code: cust?.code ?? order.customer_code ?? '' })} />
               </Field>
               <Button type="submit">Lưu người đặt hàng</Button>
             </form>
@@ -49,7 +50,7 @@ export function OrderActions({ ctx, order, act }: { ctx: GroupCtx; order: Order;
           {ctx.canWork && (
           <div className="space-y-3">
             <Field label="Mã vận chuyển (gõ đè mã thật của hãng)">
-              <input className={inputClass} maxLength={40} value={ship ?? order.shipment_code ?? ''} onChange={(e) => setShip(e.target.value)} />
+              <ClearableInput className={inputClass} maxLength={40} value={ship ?? order.shipment_code ?? ''} onChange={(e) => setShip(e.target.value)} />
             </Field>
             <div className="flex flex-wrap gap-2">
               {!order.shipment_code && (

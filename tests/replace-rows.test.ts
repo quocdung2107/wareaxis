@@ -30,3 +30,14 @@ test('replaceRowsSql: tăng kỳ, lot_id mới cho từng dòng, cùng một bat
   assert.match(last.sql, /period = CASE WHEN loaded_at IS NULL OR loaded_at = '' THEN period ELSE period \+ 1 END/)
   assert.ok(!st.some((s) => /DELETE FROM (picks|inventory_edits)/.test(s.sql)))
 })
+
+test('replaceRowsSql: đóng kỳ kiểm đang mở của nguồn trong cùng batch, trước khi tăng kỳ file', () => {
+  const st = replaceRowsSql(7, ['sku', 'qty'], [['S1', 1]], { file_name: 'f.xlsx', skipped: '' })
+  const i = st.findIndex((s) => /UPDATE count_periods SET closed_at/.test(s.sql))
+  assert.ok(i > 0)
+  assert.match(st[i].sql, /closed_at IS NULL/)
+  assert.deepEqual(st[i].bind, [7])
+  assert.ok(i < st.length - 1 && st[st.length - 1].sql.startsWith('UPDATE sources'))
+  // dòng nạp từ file không ghi origin_lot_id (NULL)
+  assert.ok(!st.some((s) => s.sql.startsWith('INSERT INTO inventory_rows') && /origin_lot_id/.test(s.sql)))
+})

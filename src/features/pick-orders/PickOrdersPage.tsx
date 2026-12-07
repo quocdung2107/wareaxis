@@ -4,6 +4,7 @@ import { listCustomers } from '../../shared/inventory/repo.ts'
 import { customerLabel } from '../../shared/inventory/customers.ts'
 import { createPickOrder, listPickOrders } from './api.ts'
 import PickOrderDetail from './PickOrderDetail.tsx'
+import { ClearableInput } from '../../shared/ui/ClearableInput.tsx'
 
 export default function PickOrdersPage() {
   const orders = useLoad(listPickOrders, [])
@@ -32,10 +33,10 @@ export default function PickOrdersPage() {
       <Card className="space-y-3">
         <h2 className="text-xl font-bold">Tạo lệnh lấy hàng</h2>
         <Field label="Tên / ghi chú (có thể để trống)">
-          <input className={inputClass} value={name} onChange={(e) => setName(e.target.value)} />
+          <ClearableInput wrapClass="block" className={inputClass} value={name} onChange={(e) => setName(e.target.value)} />
         </Field>
         <Field label="Mã đơn hàng DH-xxxx (có thể gắn sau)">
-          <input className={inputClass} value={ref} placeholder="DH-0001" onChange={(e) => setRef(e.target.value)} />
+          <ClearableInput wrapClass="block" className={inputClass} value={ref} placeholder="DH-0001" onChange={(e) => setRef(e.target.value)} />
         </Field>
         {err && <Notice kind="error">{err}</Notice>}
         <Button kind="primary" onClick={create}>Tạo đơn (mã PK tự đánh số)</Button>

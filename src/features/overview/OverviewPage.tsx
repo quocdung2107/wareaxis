@@ -5,6 +5,7 @@ import { supabase } from '../../shared/supabase/client.ts'
 import { Card, Notice, useLoad } from '../../shared/ui/ui.tsx'
 import { errText } from '../orders/api.ts'
 import { useSession } from '../orders/useSession.ts'
+import AlertsCard from '../stock-alert/AlertsCard.tsx'
 
 async function localCounts() {
   await initSchema()
@@ -50,6 +51,7 @@ export default function OverviewPage() {
 
   return (
     <div className="grid gap-4">
+      <AlertsCard limit={10} />
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
         <Stat label="Phiếu kiểm đã lưu" value={local.loading ? '…' : (local.data?.counts ?? '–')} href="#/kiem-kho" />
         <Stat label="Lệnh lấy hàng còn dở" value={local.loading ? '…' : (local.data?.picks ?? '–')} href="#/don-picking" />

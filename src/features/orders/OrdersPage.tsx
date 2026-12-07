@@ -1,3 +1,4 @@
+import { ClearableInput } from '../../shared/ui/ClearableInput'
 import { useState } from 'react'
 import { supabase } from '../../shared/supabase/client'
 import { Button, Card, Field, inputClass, Notice, useLoad } from '../../shared/ui/ui'
@@ -93,7 +94,7 @@ function Groups({ me }: { me: string }) {
             }}
           >
             <Field label="Tên group (mỗi team một group). Bạn sẽ là admin.">
-              <input className={inputClass} required maxLength={80} value={name} onChange={(e) => setName(e.target.value)} />
+              <ClearableInput className={inputClass} required maxLength={80} value={name} onChange={(e) => setName(e.target.value)} />
             </Field>
             <Button type="submit" kind="primary" disabled={!name.trim()}>
               Tạo group

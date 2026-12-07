@@ -1,3 +1,4 @@
+import { ClearableInput } from '../../shared/ui/ClearableInput'
 import { useState } from 'react'
 import { supabase } from '../../shared/supabase/client'
 import { Button, Card, Field, inputClass, Notice, useLoad } from '../../shared/ui/ui'
@@ -46,7 +47,7 @@ function Account({ userId, email }: { userId: string; email: string }) {
         }}
       >
         <Field label="Tên hiển thị (thành viên khác thấy tên này)">
-          <input className={inputClass} maxLength={60} value={shown} onChange={(e) => setName(e.target.value)} />
+          <ClearableInput className={inputClass} maxLength={60} value={shown} onChange={(e) => setName(e.target.value)} />
         </Field>
         <Button kind="primary" type="submit" disabled={!shown.trim()} className="w-full">
           Lưu tên

@@ -1,7 +1,7 @@
 // Dựng phiếu kiểm: lọc, gộp, sắp theo vị trí tự nhiên, nhóm theo dãy kệ. Hàm thuần.
 import type { StdRow } from '../excel/reader.ts'
 
-export type InvRow = StdRow & { id: number; source_id: number }
+export type InvRow = StdRow & { id: number; source_id: number; out_of_file?: boolean }
 
 export interface SheetOptions {
   merge: boolean
@@ -71,6 +71,12 @@ export function distinct(rows: InvRow[], pick: (r: InvRow) => string): string[] 
 
 const minDate = (a: string, b: string) => (!a ? b : !b ? a : a <= b ? a : b)
 
+/** Khoá dòng phiếu: gộp theo (Kho, Vị trí, SKU, Batch, Tình trạng) hoặc theo id. Dòng "ngoài file" có tiền tố riêng. */
+export function sheetKey(r: InvRow, merge: boolean): string {
+  const k = merge ? [r.warehouse, r.location, r.sku, r.batch_no, r.condition].join('\u0001') : `id:${r.id}`
+  return r.out_of_file ? `x${k}` : k
+}
+
 export function buildSheet(rows: InvRow[], opts: SheetOptions, uomOf: (raw: string) => string): SheetGroup[] {
   const needle = opts.locationText.trim().toLowerCase()
   const filtered = rows.filter(
@@ -84,9 +90,7 @@ export function buildSheet(rows: InvRow[], opts: SheetOptions, uomOf: (raw: stri
 
   const lines = new Map<string, SheetLine>()
   for (const r of filtered) {
-    const key = opts.merge
-      ? [r.warehouse, r.location, r.sku, r.batch_no, r.condition].join('\u0001')
-      : `id:${r.id}`
+    const key = sheetKey(r, opts.merge)
     const cur = lines.get(key)
     if (cur) {
       if (r.qty_system !== null) cur.qty_system = (cur.qty_system ?? 0) + r.qty_system

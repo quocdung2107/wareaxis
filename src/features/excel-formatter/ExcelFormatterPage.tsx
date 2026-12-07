@@ -3,6 +3,7 @@ import { bestSheet, excel } from '../../shared/excel/client.ts'
 import { assertFileSize, type HeaderInfo, type TableData } from '../../shared/excel/reader.ts'
 import { Button, Card, downloadBlob, Field, inputClass, Notice, usePersisted } from '../../shared/ui/ui.tsx'
 import { applySteps, csvSafe, describe, OP_LABELS, type FilterOp, type Step } from './formatter.ts'
+import { ClearableInput } from '../../shared/ui/ClearableInput.tsx'
 
 type StepType = Step['type']
 const TYPE_LABELS: Record<StepType, string> = {
@@ -71,7 +72,7 @@ function StepForm({ headers, onAdd }: { headers: string[]; onAdd: (s: Step) => v
       </Field>
       <div className="grid gap-3 sm:grid-cols-2">
         {(type === 'rename' || type === 'filter' || type === 'sort' || type === 'move' || type === 'split') && colSelect}
-        {type === 'rename' && <Field label="Tên mới"><input className={inputClass} value={text} onChange={(e) => setText(e.target.value)} /></Field>}
+        {type === 'rename' && <Field label="Tên mới"><ClearableInput wrapClass="block" className={inputClass} value={text} onChange={(e) => setText(e.target.value)} /></Field>}
         {type === 'filter' && (
           <>
             <Field label="Điều kiện">
@@ -79,7 +80,7 @@ function StepForm({ headers, onAdd }: { headers: string[]; onAdd: (s: Step) => v
                 {(Object.keys(OP_LABELS) as FilterOp[]).map((o) => <option key={o} value={o}>{OP_LABELS[o]}</option>)}
               </select>
             </Field>
-            {op !== 'empty' && op !== 'nonempty' && <Field label="Giá trị"><input className={inputClass} value={text} onChange={(e) => setText(e.target.value)} /></Field>}
+            {op !== 'empty' && op !== 'nonempty' && <Field label="Giá trị"><ClearableInput wrapClass="block" className={inputClass} value={text} onChange={(e) => setText(e.target.value)} /></Field>}
           </>
         )}
         {type === 'sort' && (
@@ -98,11 +99,11 @@ function StepForm({ headers, onAdd }: { headers: string[]; onAdd: (s: Step) => v
             </select>
           </Field>
         )}
-        {type === 'split' && <Field label="Ký tự tách (vd: - hoặc ,)"><input className={inputClass} value={text} onChange={(e) => setText(e.target.value)} /></Field>}
+        {type === 'split' && <Field label="Ký tự tách (vd: - hoặc ,)"><ClearableInput wrapClass="block" className={inputClass} value={text} onChange={(e) => setText(e.target.value)} /></Field>}
         {type === 'merge' && (
           <>
-            <Field label="Tên cột mới"><input className={inputClass} value={text} onChange={(e) => setText(e.target.value)} /></Field>
-            <Field label="Ký tự nối"><input className={inputClass} value={sep} onChange={(e) => setSep(e.target.value)} /></Field>
+            <Field label="Tên cột mới"><ClearableInput wrapClass="block" className={inputClass} value={text} onChange={(e) => setText(e.target.value)} /></Field>
+            <Field label="Ký tự nối"><ClearableInput wrapClass="block" className={inputClass} value={sep} onChange={(e) => setSep(e.target.value)} /></Field>
           </>
         )}
       </div>

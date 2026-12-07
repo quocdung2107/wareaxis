@@ -1,3 +1,4 @@
+import { ClearableInput } from '../../shared/ui/ClearableInput'
 import { useMemo, useState } from 'react'
 import { supabase } from '../../shared/supabase/client'
 import { Button, Card, Field, inputClass, Notice, useLoad } from '../../shared/ui/ui'
@@ -68,7 +69,7 @@ function List({ loggedIn, userId }: { loggedIn: boolean; userId?: string }) {
       )}
       <Card className="grid gap-3 md:grid-cols-3">
         <Field label="Tìm theo tên">
-          <input className={inputClass} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Tên nhà vận tải" />
+          <ClearableInput className={inputClass} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Tên nhà vận tải" />
         </Field>
         <Field label="Khu vực">
           <select className={inputClass} value={region} onChange={(e) => setRegion(e.target.value)}>

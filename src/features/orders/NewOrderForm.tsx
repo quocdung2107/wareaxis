@@ -1,3 +1,4 @@
+import { ClearableInput } from '../../shared/ui/ClearableInput'
 import { useEffect, useState } from 'react'
 import { Button, Card, Field, inputClass, Notice } from '../../shared/ui/ui'
 import { Icon } from '../../shared/ui/icons'
@@ -25,7 +26,7 @@ export function CustomerPicker({ value, onChange }: { value: string; onChange: (
           {list.map((c) => <option key={c.code} value={c.code}>{c.name} ({c.code})</option>)}
         </select>
       ) : (
-        <input className={inputClass} maxLength={50} placeholder="Nhập mã khách (máy này chưa có danh sách)" value={value} onChange={(e) => onChange(e.target.value)} />
+        <ClearableInput className={inputClass} maxLength={50} placeholder="Nhập mã khách (máy này chưa có danh sách)" value={value} onChange={(e) => onChange(e.target.value)} />
       )}
     </Field>
   )
@@ -109,18 +110,18 @@ export function NewOrderForm({ ctx, onCreated }: { ctx: GroupCtx; onCreated: (id
         <h2 className="text-lg font-semibold">Tạo đơn mới</h2>
         <p className="text-sm text-slate-600">Các ô có dấu * là bắt buộc.</p>
         <Field label="Mặt hàng *">
-          <input className={inputClass} required maxLength={200} value={f.goods} onChange={set('goods')} />
+          <ClearableInput className={inputClass} required maxLength={200} value={f.goods} onChange={set('goods')} />
         </Field>
         <div className="grid gap-3 sm:grid-cols-2">
           <Field label="Tải trọng (kg) *">
-            <input className={inputClass} required type="number" inputMode="decimal" min="0.01" step="0.01" value={f.weight} onChange={set('weight')} />
+            <ClearableInput className={inputClass} required type="number" inputMode="decimal" min="0.01" step="0.01" value={f.weight} onChange={set('weight')} />
           </Field>
           <div className="space-y-1 sm:col-span-2">
             <Button onClick={() => void fillWeight()}>Lấy KL từ lệnh lấy hàng</Button>
             {wMsg && <p className="text-sm text-slate-700">{wMsg}</p>}
           </div>
           <Field label="Số kiện *">
-            <input className={inputClass} required type="number" inputMode="numeric" min="1" step="1" value={f.packages} onChange={set('packages')} />
+            <ClearableInput className={inputClass} required type="number" inputMode="numeric" min="1" step="1" value={f.packages} onChange={set('packages')} />
           </Field>
           <Field label="Thời gian nhận hàng *">
             <input className={inputClass} required type="datetime-local" value={f.pickupAt} onChange={set('pickupAt')} />
@@ -135,26 +136,26 @@ export function NewOrderForm({ ctx, onCreated }: { ctx: GroupCtx; onCreated: (id
             />
           </div>
           <Field label="Người đặt hàng">
-            <input className={inputClass} maxLength={100} value={f.customer} onChange={set('customer')} />
+            <ClearableInput className={inputClass} maxLength={100} value={f.customer} onChange={set('customer')} />
           </Field>
           <Field label="Địa chỉ đặt hàng">
-            <input className={inputClass} maxLength={300} value={f.customerAddr} onChange={set('customerAddr')} />
+            <ClearableInput className={inputClass} maxLength={300} value={f.customerAddr} onChange={set('customerAddr')} />
           </Field>
           <Field label="Điểm nhận">
-            <input className={inputClass} maxLength={300} value={f.pickupAddr} onChange={set('pickupAddr')} />
+            <ClearableInput className={inputClass} maxLength={300} value={f.pickupAddr} onChange={set('pickupAddr')} />
           </Field>
           <Field label="Điểm giao">
-            <input className={inputClass} maxLength={300} value={f.deliveryAddr} onChange={set('deliveryAddr')} />
+            <ClearableInput className={inputClass} maxLength={300} value={f.deliveryAddr} onChange={set('deliveryAddr')} />
           </Field>
           <Field label="Người liên hệ">
-            <input className={inputClass} maxLength={100} value={f.contact} onChange={set('contact')} />
+            <ClearableInput className={inputClass} maxLength={100} value={f.contact} onChange={set('contact')} />
           </Field>
           <Field label="SĐT liên hệ">
-            <input className={inputClass} type="tel" inputMode="tel" maxLength={30} value={f.phone} onChange={set('phone')} />
+            <ClearableInput className={inputClass} type="tel" inputMode="tel" maxLength={30} value={f.phone} onChange={set('phone')} />
           </Field>
         </div>
         <Field label="Mã đơn (để trống = tự sinh DH-0001…)">
-          <input className={inputClass} maxLength={40} value={f.code} onChange={set('code')} />
+          <ClearableInput className={inputClass} maxLength={40} value={f.code} onChange={set('code')} />
         </Field>
         <label className="flex min-h-11 items-center gap-2 text-base">
           <input type="checkbox" className="size-5" checked={f.urgent} onChange={(e) => setF((x) => ({ ...x, urgent: e.target.checked }))} />

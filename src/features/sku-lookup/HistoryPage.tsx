@@ -1,14 +1,17 @@
 import { useState } from 'react'
 import {
   buildCountExport, buildPickExport, deleteCount, deletePick, getCountLines, getLinesFor, getSkuStockInfo, listCounts, skuKey, listPicks, periodLabel, updatePick,
-  type CountLine, type Pick,
+  type CountLine, type Pick, fmtCountLine,
 } from '../../shared/inventory/history.ts'
+import { aggregatePacks, fmtAgg } from '../../shared/inventory/pack.ts'
+import { partLocation } from '../../shared/inventory/count-period.ts'
 import { attachPick, detachPick, listPickOrders } from '../pick-orders/api.ts'
 import { getRowsBySku, type SkuRow } from '../../shared/inventory/repo.ts'
 import { fmtQty } from '../../shared/inventory/sheet.ts'
 import { exportRows } from '../../shared/inventory/exportFile.ts'
 import { Button, Card, inputClass, Notice, useLoad } from '../../shared/ui/ui.tsx'
 import { confirmDialog } from '../../shared/ui/Dialog'
+import { ClearableInput } from '../../shared/ui/ClearableInput.tsx'
 
 type Tab = 'count' | 'pick'
 
@@ -105,7 +108,7 @@ export default function HistoryPage({ onBack }: { onBack: () => void }) {
       <h2 className="text-xl font-bold">Lịch sử</h2>
       <div className="flex gap-2">{tabBtn('count', 'Kiểm tồn')}{tabBtn('pick', 'Lấy hàng')}</div>
       <div className="grid gap-2 sm:grid-cols-3">
-        <input className={inputClass} value={sku} placeholder="Lọc theo SKU" aria-label="Lọc SKU" onChange={(e) => setSku(e.target.value)} />
+        <ClearableInput wrapClass="block" className={inputClass} value={sku} placeholder="Lọc theo SKU" aria-label="Lọc SKU" onChange={(e) => setSku(e.target.value)} />
         <input className={inputClass} type="date" value={from} aria-label="Từ ngày" onChange={(e) => setFrom(e.target.value)} />
         <input className={inputClass} type="date" value={to} aria-label="Đến ngày" onChange={(e) => setTo(e.target.value)} />
       </div>
@@ -128,12 +131,19 @@ export default function HistoryPage({ onBack }: { onBack: () => void }) {
             <p className="text-sm text-slate-500">{c.counted_at}</p>
             <p className="text-lg font-bold">{c.sku} <span className="text-base font-normal">· {c.location || '—'}{c.batch_no ? ` · ${c.batch_no}` : ''}</span></p>
             <p className="text-sm text-slate-600">{c.description}</p>
-            <p>Hệ thống <b>{fmtQty(c.qty_system)}</b> · Đếm <b>{fmtQty(c.qty_counted)}</b> {c.uom} · Lệch{' '}
-              <b className={Math.abs(c.diff) < 1e-9 ? 'text-green-700' : 'text-red-700'}>{fmtQty(c.diff)}</b></p>
+            {c.count_period_id != null && (
+              <p className="text-sm text-slate-600">
+                Kỳ kiểm <b>{c.period_name || '—'}</b> · Vị trí đếm <b>{partLocation(c) || '—'}</b>{c.split_applied ? ' · Đã chốt' : ''}
+              </p>
+            )}
+            <p>Hệ thống <b>{fmtQty(c.qty_system)}</b> · Đếm <b>{fmtQty(c.qty_counted)}</b> {c.uom}
+              {c.pack_size != null && <span className="text-slate-600"> ({fmtAgg(aggregatePacks([c]))})</span>}
+              {c.count_period_id == null && (<> · Lệch{' '}
+                <b className={Math.abs(c.diff) < 1e-9 ? 'text-green-700' : 'text-red-700'}>{fmtQty(c.diff)}</b></>)}</p>
             {c.note && <p className="text-sm">Ghi chú: {c.note}</p>}
             {open === c.id && (
               <ul className="rounded bg-slate-50 p-2 text-sm">
-                {lines.map((l) => <li key={l.seq}>{l.expr} = {l.value}</li>)}
+                {lines.map((l) => <li key={l.seq}>{fmtCountLine(l, c)}</li>)}
                 {lines.length === 0 && <li>Không có dòng phép tính.</li>}
               </ul>
             )}

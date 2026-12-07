@@ -6,6 +6,7 @@ import {
 import { getPickedByLot } from '../../shared/inventory/history.ts'
 import { applyEditPlan, getRows, listInventoryEdits, type Source } from '../../shared/inventory/repo.ts'
 import { Button, Field, inputClass, Notice, useLoad } from '../../shared/ui/ui.tsx'
+import { ClearableInput } from '../../shared/ui/ClearableInput.tsx'
 
 const KIND_LABEL: Record<string, string> = { edit: 'Sửa', move: 'Di chuyển', split: 'Tách', merge: 'Gộp', receive: 'Nhập hàng' }
 
@@ -61,7 +62,7 @@ function PlanForm({ run, onDone, children, submitText }: {
 function Txt({ label, value, set, type }: { label: string; value: string; set: (v: string) => void; type?: string }) {
   return (
     <Field label={label}>
-      <input className={inputClass} type={type} value={value} onChange={(e) => set(e.target.value)} />
+      <ClearableInput wrapClass="block" className={inputClass} type={type} value={value} onChange={(e) => set(e.target.value)} />
     </Field>
   )
 }
@@ -169,7 +170,7 @@ export function RowsPanel({ source, onChanged }: { source: Source; onChanged: ()
   return (
     <div className="space-y-3 border-t border-slate-200 pt-3">
       <Field label="Tìm SKU hoặc tên hàng trong nguồn này để sửa dòng">
-        <input className={inputClass} value={term} onChange={(e) => { setTerm(e.target.value); setSelected([]); setMsg('') }} />
+        <ClearableInput wrapClass="block" className={inputClass} value={term} onChange={(e) => { setTerm(e.target.value); setSelected([]); setMsg('') }} />
       </Field>
       {msg && <Notice>{msg}</Notice>}
       {data.error && <Notice kind="error">{data.error}</Notice>}
