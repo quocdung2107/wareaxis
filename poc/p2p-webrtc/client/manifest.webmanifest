@@ -1,0 +1,10 @@
+{
+  "name": "Kiểm kê P2P (bản thử)",
+  "short_name": "Kiểm kê P2P",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#0f766e",
+  "icons": []
+}

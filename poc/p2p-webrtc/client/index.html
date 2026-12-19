@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f766e">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <title>Kiểm kê P2P (bản thử)</title>
+  <style>
+    :root { color-scheme: light dark; --ok: #15803d; --warn: #b45309; --bad: #b91c1c; --muted: #6b7280; }
+    body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; margin: 0 auto; max-width: 520px; padding: 16px; }
+    h1 { font-size: 20px; margin: 4px 0 12px; }
+    section { border: 1px solid #8884; border-radius: 10px; padding: 12px; margin-bottom: 12px; }
+    .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .muted { color: var(--muted); font-size: 13px; }
+    .pill { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 13px; border: 1px solid currentColor; }
+    .ok { color: var(--ok); } .warn { color: var(--warn); } .bad { color: var(--bad); }
+    label { display: block; font-size: 13px; margin-top: 8px; }
+    input { width: 100%; box-sizing: border-box; font-size: 16px; padding: 8px; border-radius: 8px; border: 1px solid #8886; }
+    button { font-size: 16px; padding: 8px 14px; border-radius: 8px; border: 1px solid #8886; background: #0f766e; color: #fff; }
+    button.secondary { background: transparent; color: inherit; }
+    ul { padding-left: 18px; margin: 6px 0 0; }
+    li { margin: 2px 0; }
+    pre { white-space: pre-wrap; font-size: 12px; margin: 6px 0 0; }
+  </style>
+</head>
+<body>
+  <h1>Kiểm kê P2P <span class="muted">(bản thử)</span></h1>
+
+  <section id="pair-box" hidden>
+    <strong>Chưa ghép với server kho.</strong>
+    <p class="muted">Mở trang <code>http://localhost:8790/pair</code> trên máy server, rồi quét mã QR bằng camera điện thoại. Hoặc dán liên kết ghép vào đây:</p>
+    <input id="pair-input" placeholder="Dán liên kết có #pair=...">
+    <div class="row" style="margin-top:8px"><button id="pair-btn">Ghép</button></div>
+  </section>
+
+  <section id="conn-box" hidden>
+    <div class="row"><span id="state" class="pill">Chưa kết nối</span><span id="route" class="muted"></span></div>
+    <p id="detail" class="muted" style="margin:8px 0 0"></p>
+    <div class="row" style="margin-top:8px">
+      <button id="connect-btn">Kết nối</button>
+      <button id="disconnect-btn" class="secondary">Ngắt (giả lập mất mạng)</button>
+    </div>
+  </section>
+
+  <section id="count-box" hidden>
+    <strong>Ghi số đếm</strong>
+    <form id="count-form">
+      <label>SKU <input name="sku" required autocomplete="off" autocapitalize="characters"></label>
+      <label>Vị trí <input name="location" required autocomplete="off" autocapitalize="characters"></label>
+      <label>Số lượng <input name="qty" required inputmode="decimal"></label>
+      <div class="row" style="margin-top:10px"><button type="submit">Ghi</button><span id="pending" class="muted"></span></div>
+    </form>
+    <p class="muted" style="margin:10px 0 0">Số đếm mới nhất trên server (gồm cả thiết bị khác):</p>
+    <ul id="counts"></ul>
+  </section>
+
+  <section id="report-box" hidden>
+    <strong>Kết quả thử</strong>
+    <p class="muted">Sau mỗi lần thử, bấm Sao chép và gửi lại cho Claude.</p>
+    <pre id="report"></pre>
+    <div class="row" style="margin-top:8px"><button id="copy-btn" class="secondary">Sao chép</button><button id="reset-btn" class="secondary">Xoá ghép máy</button></div>
+  </section>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
