@@ -98,6 +98,10 @@ export default function App() {
   // Hai "tài khoản" Kho ↔ Vận tải (UI v2 A2): chỉ một mode active.
   const [mode, setMode] = useAppMode()
   const [tempOnly, setTempOnly] = useState(false)
+  // Máy đã bật làm máy tính chính (kiểm kê nhiều máy): nghe điện thoại suốt lúc app mở.
+  useEffect(() => {
+    void import('../shared/sync/host-service.ts').then((m) => m.autoStartHost())
+  }, [])
   useEffect(() => {
     dbReady.then((r) => setTempOnly(!r.persistent), () => {})
   }, [])

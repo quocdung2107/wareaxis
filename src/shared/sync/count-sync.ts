@@ -291,3 +291,9 @@ export async function applyPackageFile(text: string): Promise<string> {
   if (format === RESULTS_FORMAT) return resultsSummaryText(await applyResultsPackage(data))
   throw new Error('File này không phải gói bảng kiểm hay kết quả của Trợ lý kho.')
 }
+
+/** uid các kỳ nhận từ một máy tính (cả kỳ đã đóng, để phần đếm trên bảng cũ vẫn gửi được). */
+export async function listReceivedPeriodUids(publishedBy: string): Promise<string[]> {
+  await initSchema()
+  return (await query('SELECT uid FROM count_periods WHERE published_by = ? AND uid IS NOT NULL ORDER BY id', [publishedBy])).map((r) => str(r.uid))
+}
