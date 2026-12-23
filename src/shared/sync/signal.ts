@@ -11,6 +11,8 @@ export interface Signal {
   ready: Promise<void>
   send(msg: SignalMsg): Promise<void>
   onMessage(fn: (msg: SignalMsg) => void): void
+  /** Kênh còn nối với máy chủ bắt tay (false: rớt, cần mở lại). */
+  alive(): boolean
   close(): void
 }
 
@@ -28,6 +30,7 @@ export interface Room {
   ready: Promise<void>
   post(payload: unknown): Promise<void>
   onPost(fn: (payload: unknown) => void): void
+  alive?(): boolean
   close(): void
 }
 
@@ -49,6 +52,7 @@ export function openRoom(name: string): Room {
       ready,
       async post(p) { await ready; ws.send(JSON.stringify(p)) },
       onPost: (f) => void handlers.push(f),
+      alive: () => ws.readyState === WebSocket.OPEN,
       close: () => ws.close(),
     }
   }
@@ -72,6 +76,7 @@ export function openRoom(name: string): Room {
       if (r !== 'ok') throw new Error(`Gửi qua máy chủ bắt tay không được (${r}).`)
     },
     onPost: (f) => void handlers.push(f),
+    alive: () => ch.state === 'joined' && client.realtime.isConnected(),
     close: () => void client.removeChannel(ch),
   }
 }
@@ -90,6 +95,7 @@ export function openSignal(hostId: string, secret: string, me: string): Signal {
     ready: room.ready,
     async send(m) { await room.post({ ...m, mac: await hmac(secret, signingText(m)) }) },
     onMessage: (f) => void handlers.push(f),
+    alive: () => room.alive?.() ?? true,
     close: () => room.close(),
   }
 }

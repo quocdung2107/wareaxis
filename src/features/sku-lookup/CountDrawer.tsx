@@ -43,22 +43,29 @@ const evalIn = (s: string) => evalExpr(normalizeNumInput(s))
 
 /**
  * Ô nhập + nút "+": Enter cũng thêm. Số đang gõ dở vẫn được tính khi lưu (không bị quên).
- * touch: tắt bàn phím hệ thống (inputMode none), dùng bàn phím số trong app; onFocus báo ô đang nhập.
+ * touch: dùng bàn phím số trong app. Ô chỉ đọc và không nhận focus, vì iPhone (Safari, Edge…) vẫn bật bàn phím
+ * hệ thống che bàn phím số dù đặt inputMode none; chạm vào ô thì chọn ô đó (onFocus) để bàn phím số nhập vào.
  */
 function AddRow({ value, onChange, onAdd, placeholder, label, autoFocus, touch, active, onFocus, onBlur }: {
   value: string; onChange: (v: string) => void; onAdd: () => void; placeholder: string; label: string; autoFocus?: boolean
   touch: boolean; active: boolean; onFocus: () => void; onBlur: () => void
 }) {
+  // Mở ô đầu tiên sẵn bàn phím số (thay autoFocus). Chỉ chạy khi mở, nên không theo dõi onFocus.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { if (touch && autoFocus) onFocus() }, [touch, autoFocus])
   return (
     <div className="flex gap-2">
       <input
-        className={`${inputClass} text-lg ${active ? 'border-brand-600 ring-2 ring-brand-600/30' : ''}`}
+        className={`${inputClass} text-lg ${active ? 'border-brand-600 ring-2 ring-brand-600/30' : ''} ${touch ? 'caret-transparent' : ''}`}
         value={value}
         inputMode={touch ? 'none' : 'decimal'}
+        readOnly={touch}
+        tabIndex={touch ? -1 : undefined}
         autoComplete="off"
-        autoFocus={autoFocus}
-        onFocus={(e) => { onFocus(); if (touch) e.currentTarget.scrollIntoView({ block: 'center', behavior: 'smooth' }) }}
-        onBlur={onBlur}
+        autoFocus={autoFocus && !touch}
+        onPointerDown={touch ? (e) => { e.preventDefault(); onFocus(); e.currentTarget.scrollIntoView({ block: 'center', behavior: 'smooth' }) } : undefined}
+        onFocus={touch ? (e) => e.currentTarget.blur() : () => onFocus()}
+        onBlur={touch ? undefined : onBlur}
         placeholder={placeholder}
         aria-label={label}
         onChange={(e) => onChange(e.target.value)}
@@ -115,6 +122,9 @@ export default function CountDrawer({ target, period, onClose, onSaved }: { targ
   // Bàn phím số trong app (màn hình cảm ứng): ô đang nhập.
   const touch = useTouchKeypad()
   const [active, setActive] = useState<'pack' | 'weigh' | 'kg' | null>(null)
+  // Màn hình cảm ứng: bỏ focus của ô tìm SKU phía sau, nếu không bàn phím hệ thống vẫn mở đè bàn phím số
+  // (ô số trong khung này không nhận focus nữa nên không còn kéo focus đi như trước).
+  useEffect(() => { if (touch) (document.activeElement as HTMLElement | null)?.blur?.() }, [touch])
 
   useEffect(() => {
     let alive = true

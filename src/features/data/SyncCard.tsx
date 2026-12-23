@@ -75,7 +75,7 @@ function HostSection({ onSynced }: { onSynced: () => void }) {
   }
 
   const statusText = status.state === 'listening' ? (status.busy ? 'Đang đồng bộ với điện thoại…' : 'Đang chờ điện thoại đồng bộ')
-    : status.state === 'starting' ? 'Đang bật…' : status.state === 'error' ? `Lỗi: ${status.message}` : 'Đã tắt'
+    : status.state === 'starting' ? 'Đang bật…' : status.state === 'reconnecting' ? 'Kênh kết nối bị rớt, đang tự nối lại…' : status.state === 'error' ? `Lỗi: ${status.message}` : 'Đã tắt'
 
   if (!on || !id) {
     return (

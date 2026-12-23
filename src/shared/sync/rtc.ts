@@ -52,6 +52,7 @@ function waitOpen(dc: RTCDataChannel, pc: RTCPeerConnection, ms: number, failTex
 export type HostStatus =
   | { state: 'off' }
   | { state: 'starting' }
+  | { state: 'reconnecting' }
   | { state: 'listening'; busy: boolean }
   | { state: 'error'; message: string }
 
@@ -63,17 +64,55 @@ export function startHost(id: HostIdentity, on: { status: (s: HostStatus) => voi
   let busy = 0
   const peers = new Set<RTCPeerConnection>()
   on.status({ state: 'starting' })
-  let signal: Signal
-  try {
-    signal = openSignal(id.host_id, id.secret, 'host')
-  } catch (e) {
-    on.status({ state: 'error', message: e instanceof Error ? e.message : String(e) })
-    return { stop() {} }
+  let signal: Signal | null = null
+  let downChecks = 0
+  let reopenTimer: ReturnType<typeof setTimeout> | null = null
+  const handlers: ((m: SignalMsg) => void)[] = []
+
+  /** Mở (lại) kênh bắt tay. Kênh hay rớt khi máy ngủ, đổi mạng hay trình duyệt để thẻ app ở nền lâu. */
+  const open = (again: boolean) => {
+    if (stopped) return
+    signal?.close()
+    downChecks = 0
+    let s: Signal
+    try {
+      s = openSignal(id.host_id, id.secret, 'host')
+    } catch (e) {
+      on.status({ state: 'error', message: e instanceof Error ? e.message : String(e) })
+      return
+    }
+    signal = s
+    on.status(again ? { state: 'reconnecting' } : { state: 'starting' })
+    s.onMessage((m) => { if (signal === s) for (const f of handlers) f(m) })
+    s.ready.then(
+      () => {
+        if (stopped || signal !== s) return
+        on.status({ state: 'listening', busy: busy > 0 })
+        if (again) on.event({ at: new Date().toISOString(), counter: '', text: 'Kênh kết nối bị rớt, máy đã tự nối lại.' })
+      },
+      (e) => {
+        if (stopped || signal !== s) return
+        on.status({ state: 'error', message: `${e instanceof Error ? e.message : String(e)} Máy sẽ tự thử lại.` })
+        reopenTimer = setTimeout(() => open(true), 10_000)
+      },
+    )
   }
-  signal.ready.then(
-    () => !stopped && on.status({ state: 'listening', busy: false }),
-    (e) => !stopped && on.status({ state: 'error', message: e instanceof Error ? e.message : String(e) }),
-  )
+  const check = () => {
+    if (stopped || !signal) return
+    if (signal.alive()) { downChecks = 0; return }
+    if (++downChecks >= 2) open(true) // rớt 2 lần kiểm liền: mở lại
+  }
+  const watch = setInterval(check, 10_000)
+  const wake = () => { if (!stopped && signal && !signal.alive()) open(true) }
+  const onVisible = () => { if (document.visibilityState === 'visible') wake() }
+  globalThis.addEventListener?.('online', wake)
+  globalThis.document?.addEventListener('visibilitychange', onVisible)
+  open(false)
+  const send = (m: SignalMsg) => {
+    if (!signal) throw new Error('Kênh kết nối chưa mở.')
+    return signal.send(m)
+  }
+
   const relayed = new Set<string>() // phiên đã chuyển sang đường dự phòng
   const rtcBySession = new Map<string, RTCPeerConnection>()
   const begin = () => { busy++; on.status({ state: 'listening', busy: true }) }
@@ -100,7 +139,7 @@ export function startHost(id: HostIdentity, on: { status: (s: HostStatus) => voi
     }
   }
 
-  signal.onMessage(async (m) => {
+  handlers.push(async (m) => {
     if (stopped) return
     if (m.kind === 'relay') return void serveRelay(m)
     if (m.kind !== 'offer' || peers.size >= 4) return
@@ -118,11 +157,12 @@ export function startHost(id: HostIdentity, on: { status: (s: HostStatus) => voi
       const opened = new Promise<RTCDataChannel>((resolve) => pc.addEventListener('datachannel', (e) => resolve(e.channel), { once: true }))
       await pc.setRemoteDescription({ type: 'offer', sdp: m.sdp })
       await pc.setLocalDescription(await pc.createAnswer())
-      await signal.send({ kind: 'answer', session: m.session, from: 'host', to: m.from, sdp: await gathered(pc) })
+      await send({ kind: 'answer', session: m.session, from: 'host', to: m.from, sdp: await gathered(pc) })
       const dc = await Promise.race([opened, new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 30_000))])
       await waitOpen(dc, pc, 30_000, 'nối thẳng không được')
       const link = createLink(channelWire(dc))
-      on.event(await serveSession(link))
+      const ev = await serveSession(link)
+      on.event({ ...ev, text: `${ev.text} (nối thẳng)` })
       setTimeout(() => link.close(), 1000)
     } catch (e) {
       if (relayed.has(m.session)) return // điện thoại đã chuyển sang đường dự phòng: không phải lỗi
@@ -138,7 +178,11 @@ export function startHost(id: HostIdentity, on: { status: (s: HostStatus) => voi
   return {
     stop() {
       stopped = true
-      signal.close()
+      clearInterval(watch)
+      if (reopenTimer) clearTimeout(reopenTimer)
+      globalThis.removeEventListener?.('online', wake)
+      globalThis.document?.removeEventListener('visibilitychange', onVisible)
+      signal?.close()
       for (const pc of peers) pc.close()
       peers.clear()
       on.status({ state: 'off' })
@@ -183,7 +227,7 @@ export async function syncWithHost(host: PairedHost, onStep: (text: string) => v
     }
     if (direct) {
       link = createLink(channelWire(dc))
-      return await runPhoneSync(link, onStep)
+      return { ...(await runPhoneSync(link, onStep)), via: 'direct' }
     }
     const mine = summarizeCandidates(pc.localDescription?.sdp)
     const theirs = summarizeCandidates(pc.remoteDescription?.sdp)

@@ -89,6 +89,7 @@ export function phoneReportText(r: PhoneReport): string {
   else if (r.boards.length) parts.push(`Bảng trên máy đã là bản mới nhất (mã ${r.boards.map((x) => x.info.code).join(', ')}).`)
   else parts.push('Máy tính chưa mở kỳ kiểm nào.')
   parts.push(r.sent ? (r.lines.join(' ') || `Đã gửi ${r.sent} phần đếm.`) : 'Chưa có phần đếm nào để gửi.')
-  if (r.via === 'relay') parts.push('(Mạng chặn nối thẳng nên đã đi qua đường dự phòng, có mã hoá.)')
+  if (r.via === 'relay') parts.push('Đường truyền: qua đường dự phòng (mạng chặn nối thẳng; dữ liệu vẫn mã hoá).')
+  else if (r.via === 'direct') parts.push('Đường truyền: nối thẳng với máy tính.')
   return parts.join(' ')
 }
