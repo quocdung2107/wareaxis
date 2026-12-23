@@ -6,8 +6,8 @@ import { createLink, type Link, type Wire } from './link.ts'
 import { randomId, type HostIdentity, type PairedHost } from './pairing.ts'
 import { openSignal, type Signal } from './signal.ts'
 import { runPhoneSync, serveSession, type HostEvent, type PhoneReport } from './session.ts'
+import { candidateText, diagnose, iceServers, summarizeCandidates } from './ice.ts'
 
-const ICE: RTCIceServer[] = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }]
 const LOW_WATER = 256 * 1024
 const HIGH_WATER = 1024 * 1024
 
@@ -23,7 +23,7 @@ function channelWire(dc: RTCDataChannel): Wire {
 }
 
 /** Lời mời / lời đáp đã gom đủ ứng viên ICE (hoặc hết `ms`). */
-async function gathered(pc: RTCPeerConnection, ms = 4000): Promise<string> {
+async function gathered(pc: RTCPeerConnection, ms = 6000): Promise<string> {
   if (pc.iceGatheringState !== 'complete') {
     await new Promise<void>((resolve) => {
       const t = setTimeout(resolve, ms)
@@ -75,7 +75,7 @@ export function startHost(id: HostIdentity, on: { status: (s: HostStatus) => voi
   )
   signal.onMessage(async (m) => {
     if (stopped || m.kind !== 'offer' || peers.size >= 4) return
-    const pc = new RTCPeerConnection({ iceServers: ICE })
+    const pc = new RTCPeerConnection({ iceServers: await iceServers() })
     peers.add(pc)
     busy++
     on.status({ state: 'listening', busy: true })
@@ -91,13 +91,16 @@ export function startHost(id: HostIdentity, on: { status: (s: HostStatus) => voi
       await pc.setLocalDescription(await pc.createAnswer())
       await signal.send({ kind: 'answer', session: m.session, from: 'host', to: m.from, sdp: await gathered(pc) })
       const dc = await Promise.race([opened, new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 30_000))])
-      await waitOpen(dc, pc, 30_000, 'timeout')
+      await waitOpen(dc, pc, 30_000, 'nối thẳng không được')
       const link = createLink(channelWire(dc))
       on.event(await serveSession(link))
       setTimeout(() => link.close(), 1000)
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e)
-      if (msg !== 'timeout') on.event({ at: new Date().toISOString(), counter: '', text: `Lỗi khi đồng bộ: ${msg}` })
+      const why = msg === 'timeout' || msg === 'nối thẳng không được'
+        ? `Một điện thoại tìm thấy máy này nhưng không nối được. Máy tính: ${candidateText(summarizeCandidates(pc.localDescription?.sdp))}; điện thoại: ${candidateText(summarizeCandidates(m.sdp))}.`
+        : `Lỗi khi đồng bộ: ${msg}`
+      on.event({ at: new Date().toISOString(), counter: '', text: why })
     } finally {
       setTimeout(done, 1500)
     }
@@ -122,7 +125,7 @@ export async function syncWithHost(host: PairedHost, onStep: (text: string) => v
   const session = randomId(12)
   const me = `phone-${session}`
   const signal = openSignal(host.host_id, host.secret, me)
-  const pc = new RTCPeerConnection({ iceServers: ICE })
+  const pc = new RTCPeerConnection({ iceServers: await iceServers() })
   let link: Link | null = null
   try {
     onStep('Đang tìm máy tính…')
@@ -138,7 +141,13 @@ export async function syncWithHost(host: PairedHost, onStep: (text: string) => v
     await signal.send({ kind: 'offer', session, from: me, to: 'host', sdp: await gathered(pc) })
     await pc.setRemoteDescription({ type: 'answer', sdp: await answered })
     onStep('Đang nối trực tiếp với máy tính…')
-    await waitOpen(dc, pc, 20_000, 'Tìm thấy máy tính nhưng không nối trực tiếp được. Hãy để điện thoại và máy tính cùng một Wi-Fi rồi thử lại.')
+    try {
+      await waitOpen(dc, pc, 25_000, 'x')
+    } catch {
+      const mine = summarizeCandidates(pc.localDescription?.sdp)
+      const theirs = summarizeCandidates(pc.remoteDescription?.sdp)
+      throw new Error(`Tìm thấy máy tính nhưng không nối được. ${diagnose(mine, theirs)} Chi tiết: điện thoại ${candidateText(mine)}; máy tính ${candidateText(theirs)}.`)
+    }
     link = createLink(channelWire(dc))
     return await runPhoneSync(link, onStep)
   } finally {
