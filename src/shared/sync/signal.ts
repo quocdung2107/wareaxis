@@ -5,7 +5,7 @@
 import { supabase } from '../supabase/client.ts'
 import { hmac, verifyHmac } from './pairing.ts'
 
-export interface SignalMsg { kind: 'offer' | 'answer'; session: string; from: string; to: string; sdp: string }
+export interface SignalMsg { kind: 'offer' | 'answer' | 'relay'; session: string; from: string; to: string; sdp: string }
 
 export interface Signal {
   ready: Promise<void>
@@ -23,22 +23,39 @@ export function signalAvailable(): boolean {
   return !!(import.meta.env?.VITE_SYNC_SIGNAL_WS || supabase)
 }
 
-/** Mở kênh bắt tay của máy tính `hostId`; `me` là tên của mình trên kênh ('host' hoặc mã phiên của điện thoại). */
-export function openSignal(hostId: string, secret: string, me: string): Signal {
-  const handlers: ((m: SignalMsg) => void)[] = []
-  const receive = async (raw: unknown) => {
-    const m = raw as SignalMsg & { mac?: string }
-    if (!m || typeof m !== 'object' || m.to !== me || typeof m.sdp !== 'string' || m.sdp.length > 200_000) return
-    if (!(await verifyHmac(secret, signingText(m), m.mac))) return // không có secret của mã QR: bỏ
-    for (const f of handlers) f({ kind: m.kind, session: m.session, from: m.from, to: m.to, sdp: m.sdp })
-  }
-  const sign = async (m: SignalMsg) => ({ ...m, mac: await hmac(secret, signingText(m)) })
+/** Một "phòng" tin nhắn (Supabase Broadcast hoặc trạm WebSocket thử nghiệm). Tin đi tới mọi máy khác trong phòng. */
+export interface Room {
+  ready: Promise<void>
+  post(payload: unknown): Promise<void>
+  onPost(fn: (payload: unknown) => void): void
+  close(): void
+}
+
+export function openRoom(name: string): Room {
+  const handlers: ((p: unknown) => void)[] = []
+  const emit = (p: unknown) => { for (const f of handlers) f(p) }
   const wsUrl = import.meta.env?.VITE_SYNC_SIGNAL_WS as string | undefined
-  if (wsUrl) return wsSignal(wsUrl, channelName(hostId), receive, sign, handlers)
+  if (wsUrl) {
+    const u = new URL(wsUrl)
+    u.searchParams.set('room', name)
+    const ws = new WebSocket(u.toString())
+    ws.onmessage = (ev) => { try { emit(JSON.parse(String(ev.data))) } catch { /* bỏ tin hỏng */ } }
+    const ready = new Promise<void>((resolve, reject) => {
+      ws.onopen = () => resolve()
+      ws.onerror = () => reject(new Error('Không mở được trạm chuyển tin bắt tay.'))
+    })
+    ready.catch(() => {})
+    return {
+      ready,
+      async post(p) { await ready; ws.send(JSON.stringify(p)) },
+      onPost: (f) => void handlers.push(f),
+      close: () => ws.close(),
+    }
+  }
   if (!supabase) throw new Error('Bản app này chưa cấu hình kết nối (Supabase), chưa ghép máy được.')
   const client = supabase
-  const ch = client.channel(channelName(hostId), { config: { broadcast: { self: false, ack: false } } })
-  ch.on('broadcast', { event: EVENT }, ({ payload }) => void receive(payload))
+  const ch = client.channel(name, { config: { broadcast: { self: false, ack: true } } })
+  ch.on('broadcast', { event: EVENT }, ({ payload }) => emit(payload))
   const ready = new Promise<void>((resolve, reject) => {
     const t = setTimeout(() => reject(new Error('Không kết nối được máy chủ bắt tay. Kiểm tra internet.')), 15_000)
     ch.subscribe((status, err) => {
@@ -49,37 +66,30 @@ export function openSignal(hostId: string, secret: string, me: string): Signal {
   ready.catch(() => {})
   return {
     ready,
-    async send(m) {
+    async post(p) {
       await ready
-      await ch.send({ type: 'broadcast', event: EVENT, payload: await sign(m) })
+      const r = await ch.send({ type: 'broadcast', event: EVENT, payload: p })
+      if (r !== 'ok') throw new Error(`Gửi qua máy chủ bắt tay không được (${r}).`)
     },
-    onMessage: (f) => void handlers.push(f),
+    onPost: (f) => void handlers.push(f),
     close: () => void client.removeChannel(ch),
   }
 }
 
-function wsSignal(
-  url: string, room: string, receive: (raw: unknown) => Promise<void>, sign: (m: SignalMsg) => Promise<SignalMsg & { mac: string }>,
-  handlers: ((m: SignalMsg) => void)[],
-): Signal {
-  const u = new URL(url)
-  u.searchParams.set('room', room)
-  const ws = new WebSocket(u.toString())
-  ws.onmessage = (ev) => {
-    try { void receive(JSON.parse(String(ev.data))) } catch { /* bỏ tin hỏng */ }
-  }
-  const ready = new Promise<void>((resolve, reject) => {
-    ws.onopen = () => resolve()
-    ws.onerror = () => reject(new Error('Không mở được trạm chuyển tin bắt tay.'))
+/** Mở kênh bắt tay của máy tính `hostId`; `me` là tên của mình trên kênh ('host' hoặc mã phiên của điện thoại). */
+export function openSignal(hostId: string, secret: string, me: string): Signal {
+  const handlers: ((m: SignalMsg) => void)[] = []
+  const room = openRoom(channelName(hostId))
+  room.onPost(async (raw) => {
+    const m = raw as SignalMsg & { mac?: string }
+    if (!m || typeof m !== 'object' || m.to !== me || typeof m.sdp !== 'string' || m.sdp.length > 200_000) return
+    if (!(await verifyHmac(secret, signingText(m), m.mac))) return // không có secret của mã QR: bỏ
+    for (const f of handlers) f({ kind: m.kind, session: m.session, from: m.from, to: m.to, sdp: m.sdp })
   })
-  ready.catch(() => {})
   return {
-    ready,
-    async send(m) {
-      await ready
-      ws.send(JSON.stringify(await sign(m)))
-    },
+    ready: room.ready,
+    async send(m) { await room.post({ ...m, mac: await hmac(secret, signingText(m)) }) },
     onMessage: (f) => void handlers.push(f),
-    close: () => ws.close(),
+    close: () => room.close(),
   }
 }

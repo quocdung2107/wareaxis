@@ -58,6 +58,8 @@ export interface PhoneReport {
   boards: { status: 'new' | 'same'; info: BoardInfo }[]
   sent: number
   lines: string[]
+  /** 'relay': đi qua đường dự phòng vì mạng chặn nối thẳng. */
+  via?: 'direct' | 'relay'
 }
 
 /** Điện thoại: nhận bảng mới, gửi kết quả của mọi bảng máy tính này đã phát. */
@@ -87,5 +89,6 @@ export function phoneReportText(r: PhoneReport): string {
   else if (r.boards.length) parts.push(`Bảng trên máy đã là bản mới nhất (mã ${r.boards.map((x) => x.info.code).join(', ')}).`)
   else parts.push('Máy tính chưa mở kỳ kiểm nào.')
   parts.push(r.sent ? (r.lines.join(' ') || `Đã gửi ${r.sent} phần đếm.`) : 'Chưa có phần đếm nào để gửi.')
+  if (r.via === 'relay') parts.push('(Mạng chặn nối thẳng nên đã đi qua đường dự phòng, có mã hoá.)')
   return parts.join(' ')
 }

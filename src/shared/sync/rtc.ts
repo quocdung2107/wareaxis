@@ -4,9 +4,10 @@
 // cho ít tin bắt tay.
 import { createLink, type Link, type Wire } from './link.ts'
 import { randomId, type HostIdentity, type PairedHost } from './pairing.ts'
-import { openSignal, type Signal } from './signal.ts'
+import { openRoom, openSignal, type Signal, type SignalMsg } from './signal.ts'
 import { runPhoneSync, serveSession, type HostEvent, type PhoneReport } from './session.ts'
 import { candidateText, diagnose, iceServers, summarizeCandidates } from './ice.ts'
+import { relayRoomName, relayWire } from './relay.ts'
 
 const LOW_WATER = 256 * 1024
 const HIGH_WATER = 1024 * 1024
@@ -23,7 +24,7 @@ function channelWire(dc: RTCDataChannel): Wire {
 }
 
 /** Lời mời / lời đáp đã gom đủ ứng viên ICE (hoặc hết `ms`). */
-async function gathered(pc: RTCPeerConnection, ms = 6000): Promise<string> {
+async function gathered(pc: RTCPeerConnection, ms = 4000): Promise<string> {
   if (pc.iceGatheringState !== 'complete') {
     await new Promise<void>((resolve) => {
       const t = setTimeout(resolve, ms)
@@ -73,17 +74,45 @@ export function startHost(id: HostIdentity, on: { status: (s: HostStatus) => voi
     () => !stopped && on.status({ state: 'listening', busy: false }),
     (e) => !stopped && on.status({ state: 'error', message: e instanceof Error ? e.message : String(e) }),
   )
+  const relayed = new Set<string>() // phiên đã chuyển sang đường dự phòng
+  const rtcBySession = new Map<string, RTCPeerConnection>()
+  const begin = () => { busy++; on.status({ state: 'listening', busy: true }) }
+  const end = () => { busy = Math.max(0, busy - 1); if (!stopped) on.status({ state: 'listening', busy: busy > 0 }) }
+
+  const serveRelay = async (m: SignalMsg) => {
+    if (relayed.has(m.session) || relayed.size > 50) return
+    relayed.add(m.session)
+    rtcBySession.get(m.session)?.close() // bỏ đường thẳng đang thử dở của phiên này
+    begin()
+    const wire = relayWire(id.secret, m.session, 'host', m.from, { announce: true, room: openRoom(relayRoomName(id.host_id, m.session)) })
+    try {
+      await wire.ready
+      const link = createLink(wire)
+      const ev = await serveSession(link)
+      on.event({ ...ev, text: `${ev.text} (qua đường dự phòng)` })
+      setTimeout(() => link.close(), 1000)
+    } catch (e) {
+      on.event({ at: new Date().toISOString(), counter: '', text: `Lỗi khi đồng bộ qua đường dự phòng: ${e instanceof Error ? e.message : String(e)}` })
+      wire.close()
+    } finally {
+      end()
+      setTimeout(() => relayed.delete(m.session), 10 * 60_000)
+    }
+  }
+
   signal.onMessage(async (m) => {
-    if (stopped || m.kind !== 'offer' || peers.size >= 4) return
+    if (stopped) return
+    if (m.kind === 'relay') return void serveRelay(m)
+    if (m.kind !== 'offer' || peers.size >= 4) return
     const pc = new RTCPeerConnection({ iceServers: await iceServers() })
     peers.add(pc)
-    busy++
-    on.status({ state: 'listening', busy: true })
+    rtcBySession.set(m.session, pc)
+    begin()
     const done = () => {
       peers.delete(pc)
+      rtcBySession.delete(m.session)
       pc.close()
-      busy = Math.max(0, busy - 1)
-      if (!stopped) on.status({ state: 'listening', busy: busy > 0 })
+      end()
     }
     try {
       const opened = new Promise<RTCDataChannel>((resolve) => pc.addEventListener('datachannel', (e) => resolve(e.channel), { once: true }))
@@ -96,9 +125,10 @@ export function startHost(id: HostIdentity, on: { status: (s: HostStatus) => voi
       on.event(await serveSession(link))
       setTimeout(() => link.close(), 1000)
     } catch (e) {
+      if (relayed.has(m.session)) return // điện thoại đã chuyển sang đường dự phòng: không phải lỗi
       const msg = e instanceof Error ? e.message : String(e)
       const why = msg === 'timeout' || msg === 'nối thẳng không được'
-        ? `Một điện thoại tìm thấy máy này nhưng không nối được. Máy tính: ${candidateText(summarizeCandidates(pc.localDescription?.sdp))}; điện thoại: ${candidateText(summarizeCandidates(m.sdp))}.`
+        ? `Một điện thoại tìm thấy máy này nhưng không nối thẳng được. Máy tính: ${candidateText(summarizeCandidates(pc.localDescription?.sdp))}; điện thoại: ${candidateText(summarizeCandidates(m.sdp))}.`
         : `Lỗi khi đồng bộ: ${msg}`
       on.event({ at: new Date().toISOString(), counter: '', text: why })
     } finally {
@@ -120,13 +150,19 @@ export function startHost(id: HostIdentity, on: { status: (s: HostStatus) => voi
 
 const NO_HOST = 'Không nối được máy tính. Kiểm tra máy tính đang mở app (thẻ Kiểm kê nhiều máy đã bật kết nối) và hai máy có internet.'
 
-/** Nối tới máy tính đã ghép, đồng bộ một lần rồi đóng. */
+/** Chờ nối thẳng bao lâu trước khi chuyển sang đường dự phòng (cùng Wi-Fi thường nối được trong 1–2 giây). */
+const DIRECT_WAIT_MS = 8_000
+/** Chỉ để thử: localStorage 'wms.syncForceRelay' = '1' thì bỏ qua đường thẳng. */
+const forceRelay = () => { try { return globalThis.localStorage?.getItem('wms.syncForceRelay') === '1' } catch { return false } }
+
+/** Nối tới máy tính đã ghép, đồng bộ một lần rồi đóng. Không nối thẳng được thì đi qua đường dự phòng. */
 export async function syncWithHost(host: PairedHost, onStep: (text: string) => void = () => {}): Promise<PhoneReport> {
   const session = randomId(12)
   const me = `phone-${session}`
   const signal = openSignal(host.host_id, host.secret, me)
   const pc = new RTCPeerConnection({ iceServers: await iceServers() })
   let link: Link | null = null
+  let relay: ReturnType<typeof relayWire> | null = null
   try {
     onStep('Đang tìm máy tính…')
     await signal.ready
@@ -141,18 +177,31 @@ export async function syncWithHost(host: PairedHost, onStep: (text: string) => v
     await signal.send({ kind: 'offer', session, from: me, to: 'host', sdp: await gathered(pc) })
     await pc.setRemoteDescription({ type: 'answer', sdp: await answered })
     onStep('Đang nối trực tiếp với máy tính…')
-    try {
-      await waitOpen(dc, pc, 25_000, 'x')
-    } catch {
-      const mine = summarizeCandidates(pc.localDescription?.sdp)
-      const theirs = summarizeCandidates(pc.remoteDescription?.sdp)
-      throw new Error(`Tìm thấy máy tính nhưng không nối được. ${diagnose(mine, theirs)} Chi tiết: điện thoại ${candidateText(mine)}; máy tính ${candidateText(theirs)}.`)
+    let direct = false
+    if (!forceRelay()) {
+      try { await waitOpen(dc, pc, DIRECT_WAIT_MS, 'x'); direct = true } catch { /* sang đường dự phòng */ }
     }
-    link = createLink(channelWire(dc))
-    return await runPhoneSync(link, onStep)
+    if (direct) {
+      link = createLink(channelWire(dc))
+      return await runPhoneSync(link, onStep)
+    }
+    const mine = summarizeCandidates(pc.localDescription?.sdp)
+    const theirs = summarizeCandidates(pc.remoteDescription?.sdp)
+    pc.close()
+    onStep('Không nối thẳng được, đang chuyển qua đường dự phòng…')
+    relay = relayWire(host.secret, session, me, 'host', { announce: false, room: openRoom(relayRoomName(host.host_id, session)) })
+    try {
+      await signal.send({ kind: 'relay', session, from: me, to: 'host', sdp: '' })
+      await relay.ready
+    } catch (e) {
+      throw new Error(`Tìm thấy máy tính nhưng không nối được, cả đường dự phòng (${e instanceof Error ? e.message : String(e)}). ${diagnose(mine, theirs)} Chi tiết: điện thoại ${candidateText(mine)}; máy tính ${candidateText(theirs)}.`)
+    }
+    link = createLink(relay)
+    return { ...(await runPhoneSync(link, onStep)), via: 'relay' }
   } finally {
     setTimeout(() => {
       link?.close()
+      relay?.close()
       pc.close()
       signal.close()
     }, 500)

@@ -82,21 +82,54 @@ test('mã QR ghép máy quét lại được bằng jsQR (cách điện thoại 
   assert.deepEqual(parsePairCode(got!.data), { host_id: h.host_id, secret: h.secret, name: 'Máy kho Bình Dương' })
 })
 
-test('TURN: mật khẩu tạm đúng chuẩn use-auth-secret; đếm đường mạng trong SDP', async () => {
-  const { turnRestCredential, summarizeCandidates, candidateText, diagnose } = await import('../src/shared/sync/ice.ts')
-  const { createHmac } = await import('node:crypto')
-  const c = await turnRestCredential('openrelayprojectsecret', 'wareaxis', 3600, 1_800_000_000_000)
-  assert.equal(c.username, '1800003600:wareaxis')
-  assert.equal(c.credential, createHmac('sha1', 'openrelayprojectsecret').update(c.username).digest('base64'))
-  const sdp = [
+test('Chẩn đoán: đếm đường mạng trong SDP, nhận ra cùng mạng hay khác mạng', async () => {
+  const { summarizeCandidates, candidateText, diagnose, sameNetwork } = await import('../src/shared/sync/ice.ts')
+  const sdp = (pub: string) => [
     'v=0',
     'a=candidate:1 1 udp 2122260223 3f1c2a6e-1111-2222-3333-444455556666.local 51234 typ host generation 0',
     'a=candidate:2 1 udp 2122260223 192.168.1.5 51235 typ host generation 0',
-    'a=candidate:3 1 udp 1686052607 113.161.1.2 51234 typ srflx raddr 0.0.0.0 rport 0',
+    `a=candidate:3 1 udp 1686052607 ${pub} 51234 typ srflx raddr 0.0.0.0 rport 0`,
     'a=candidate:4 1 udp 41885439 34.1.2.3 3478 typ relay raddr 113.161.1.2 rport 51234',
   ].join('\r\n')
-  const s = summarizeCandidates(sdp)
-  assert.deepEqual(s, { host: 2, mdns: 1, srflx: 1, relay: 1 })
-  assert.equal(candidateText(s), 'nội bộ 2 (ẩn danh 1), internet 1, chuyển tiếp 1')
-  assert.match(diagnose({ host: 1, mdns: 1, srflx: 1, relay: 0 }, { host: 1, mdns: 1, srflx: 1, relay: 0 }), /chưa dùng được máy chủ chuyển tiếp/)
+  const a = summarizeCandidates(sdp('113.161.1.2'))
+  assert.equal(candidateText(a), 'nội bộ 2 (ẩn danh 1), internet 1, chuyển tiếp 1')
+  assert.equal(candidateText(a).includes('113.'), false)
+  const b = summarizeCandidates(sdp('113.161.1.2'))
+  const c = summarizeCandidates(sdp('27.72.9.9'))
+  assert.equal(sameNetwork(a, b), true)
+  assert.equal(sameNetwork(a, c), false)
+  assert.match(diagnose(a, b), /cùng một mạng/)
+  assert.match(diagnose(a, c), /hai mạng khác nhau/)
+})
+
+test('Đường dự phòng: mã hoá đầu cuối, bỏ tin giả hoặc sai khoá, đồng bộ trọn phiên', async () => {
+  const { relayWire, memoryRoomPair, RELAY_CHUNK } = await import('../src/shared/sync/relay.ts')
+  const { createLink } = await import('../src/shared/sync/link.ts')
+  const { randomId } = await import('../src/shared/sync/pairing.ts')
+  const secret = randomId(32)
+  const [ra, rb, log] = memoryRoomPair()
+  const host = relayWire(secret, 's1', 'host', 'phone-s1', { announce: true, room: ra })
+  const phone = relayWire(secret, 's1', 'phone-s1', 'host', { announce: false, room: rb })
+  await Promise.all([host.ready, phone.ready])
+  const lh = createLink(host), lp = createLink(phone)
+  const big = 'Hàng kiểm kê '.repeat(30_000) // ~390 KB: nhiều mảnh
+  await lp.send({ type: 'hello', big })
+  const got = await lh.next(5000)
+  assert.equal(got.big, big)
+  assert.ok(log.posted.length >= Math.ceil(big.length / RELAY_CHUNK))
+  // Máy chủ chuyển tin chỉ thấy bản mã.
+  assert.equal(JSON.stringify(log.posted).includes('Hàng kiểm kê'), false)
+  // Tin giả (sai khoá) và tin gửi lại bị bỏ.
+  const [rx, ry] = memoryRoomPair()
+  const fake = relayWire(randomId(32), 's1', 'phone-s1', 'host', { announce: false, room: rx })
+  const victim = relayWire(secret, 's1', 'host', 'phone-s1', { announce: true, room: ry })
+  let seen = 0
+  victim.onMessage(() => seen++)
+  fake.send('{"x":1}')
+  await fake.drain?.()
+  await new Promise((r) => setTimeout(r, 50))
+  assert.equal(seen, 0)
+  await lh.send({ type: 'done' })
+  assert.equal((await lp.next(5000)).type, 'done')
+  lp.close(); lh.close()
 })

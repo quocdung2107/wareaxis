@@ -8,6 +8,8 @@ export interface Wire {
   onMessage(fn: (data: string) => void): void
   onClose(fn: () => void): void
   close(): void
+  /** Cỡ mảnh tối đa (ký tự) đường này chịu được; mặc định CHUNK. */
+  chunk?: number
 }
 
 export interface Link {
@@ -55,10 +57,11 @@ export function createLink(wire: Wire): Link {
       if (closed) throw new Error('Kết nối đã đóng.')
       const text = JSON.stringify(msg)
       const id = `${Date.now().toString(36)}-${(seq++).toString(36)}`
-      const n = Math.max(1, Math.ceil(text.length / CHUNK))
+      const size = wire.chunk ?? CHUNK
+      const n = Math.max(1, Math.ceil(text.length / size))
       for (let i = 0; i < n; i++) {
         if (wire.drain) await wire.drain()
-        wire.send(JSON.stringify({ id, i, n, d: text.slice(i * CHUNK, (i + 1) * CHUNK) }))
+        wire.send(JSON.stringify({ id, i, n, d: text.slice(i * size, (i + 1) * size) }))
       }
     },
     next(timeoutMs = 60_000) {
