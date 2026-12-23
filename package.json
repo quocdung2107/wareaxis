@@ -6,8 +6,10 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:desktop": "tsc -b && vite build --mode desktop",
     "lint": "oxlint",
     "test": "node --test tests/*.test.ts",
+    "desktop": "npm --prefix desktop start",
     "preview": "vite preview",
     "server": "node server/src/index.js"
   },

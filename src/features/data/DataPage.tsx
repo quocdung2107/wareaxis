@@ -3,6 +3,7 @@ import { dbReady } from '../../shared/db/client.ts'
 import { deleteSource, listSources, type Source } from '../../shared/inventory/repo.ts'
 import { Button, Card, Notice, useLoad } from '../../shared/ui/ui.tsx'
 import BackupCard from './BackupCard.tsx'
+import SyncCard from './SyncCard.tsx'
 import ImportWizard from './ImportWizard.tsx'
 import WeightWizard from './WeightWizard.tsx'
 import { EditLogPanel, RowsPanel } from './RowEditDialogs.tsx'
@@ -107,6 +108,8 @@ export default function DataPage() {
           sources.reload()
         }}
       />
+
+      <SyncCard onChanged={() => sources.reload()} />
 
       <h2 className="pt-2 text-lg font-semibold">Nguồn đã nạp</h2>
       {sources.error && <Notice kind="error">{sources.error}</Notice>}

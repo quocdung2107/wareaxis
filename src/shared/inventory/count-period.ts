@@ -43,6 +43,8 @@ export interface CountPart extends Omit<PackPartFields, 'qty_counted'> {
   location: string // vị trí dòng lúc đếm
   count_location?: string | null // vị trí người dùng nhập
   qty_counted: number
+  device_uid?: string | null // máy đếm (đồng bộ nhiều máy)
+  counter?: string | null // tên người đếm
 }
 
 export type LineStatus = 'unchecked' | 'diff' | 'match'
@@ -92,14 +94,19 @@ export function sumParts(parts: CountPart[]): Map<string, number> {
   return m
 }
 
-/** Cộng các phần cùng vị trí; giữ thứ tự xuất hiện đầu tiên. */
+/** Khoá so vị trí: bỏ khoảng trắng thừa, không phân biệt hoa thường ("a-01" = "A-01"). */
+const locKey = (l: string) => l.replace(/\s+/g, ' ').toUpperCase()
+
+/** Cộng các phần cùng vị trí (không phân biệt hoa thường); giữ cách viết và thứ tự xuất hiện đầu tiên. */
 export function groupByLocation(parts: CountPart[]): { location: string; qty: number }[] {
-  const m = new Map<string, number>()
+  const m = new Map<string, { location: string; qty: number }>()
   for (const p of parts) {
     const l = partLocation(p)
-    m.set(l, r6((m.get(l) ?? 0) + p.qty_counted))
+    const g = m.get(locKey(l)) ?? { location: l, qty: 0 }
+    g.qty = r6(g.qty + p.qty_counted)
+    m.set(locKey(l), g)
   }
-  return [...m].map(([location, qty]) => ({ location, qty }))
+  return [...m.values()]
 }
 
 export function lineStatus(snapshotQty: number, parts: { qty_counted: number }[]): LineStatus {
@@ -110,9 +117,22 @@ export function lineStatus(snapshotQty: number, parts: { qty_counted: number }[]
 
 const fmtN = (q: number) => String(Math.round(q * 1000) / 1000)
 
-/** "A-01: 500; B-02: 600". Vị trí rỗng hiện là "(không vị trí)". */
+/**
+ * "A-01: 500; B-02: 600". Vị trí rỗng hiện là "(không vị trí)". Phần có tên người đếm thì thêm tên:
+ * "A-01: 13 (An 6, Bình 7)", một người: "B-02: 3 (Bình)".
+ */
 export function partsSummary(parts: CountPart[]): string {
-  return groupByLocation(parts).map((g) => `${g.location || '(không vị trí)'}: ${fmtN(g.qty)}`).join('; ')
+  return groupByLocation(parts).map((g) => {
+    const head = `${g.location || '(không vị trí)'}: ${fmtN(g.qty)}`
+    const here = parts.filter((p) => locKey(partLocation(p)) === locKey(g.location))
+    if (!here.some((p) => (p.counter ?? '').trim())) return head
+    const by = new Map<string, number>()
+    for (const p of here) {
+      const name = (p.counter ?? '').trim() || '?'
+      by.set(name, r6((by.get(name) ?? 0) + p.qty_counted))
+    }
+    return by.size === 1 ? `${head} (${[...by.keys()][0]})` : `${head} (${[...by].map(([n, q]) => `${n} ${fmtN(q)}`).join(', ')})`
+  }).join('; ')
 }
 
 /** Phần đếm kèm thông tin dòng (dùng khi dòng tồn đã mất, dựng dòng "ngoài file"). */

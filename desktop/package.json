@@ -1,0 +1,27 @@
+{
+  "name": "tro-ly-kho-desktop",
+  "productName": "Trợ lý kho",
+  "version": "0.1.0",
+  "description": "App máy tính của Trợ lý kho: giữ dữ liệu kho ở file trên máy.",
+  "private": true,
+  "type": "module",
+  "main": "main.mjs",
+  "scripts": {
+    "gen": "node scripts/gen-shared.mjs",
+    "build:ui": "npm --prefix .. run build:desktop",
+    "start": "npm run gen && npm run build:ui && electron .",
+    "dist:win": "npm run gen && npm run build:ui && electron-builder --win nsis"
+  },
+  "devDependencies": {
+    "electron": "45.8.2",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "local.wms.desktop",
+    "productName": "Trợ lý kho",
+    "files": ["main.mjs", "preload.cjs", "db-host.mjs", "shared/**", "app/**", "package.json"],
+    "directories": { "output": "release" },
+    "win": { "target": "nsis" },
+    "nsis": { "oneClick": false, "perMachine": false, "allowToChangeInstallationDirectory": true }
+  }
+}

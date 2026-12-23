@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react'
 import { buildPeriodSheetRows, periodCounts, periodCurrentRows, periodPacks } from '../../shared/inventory/count-period.ts'
-import { listPeriodParts } from '../../shared/inventory/history.ts'
+import { listCellDecisions, listPeriodParts } from '../../shared/inventory/history.ts'
+import { findLocationConflicts } from '../../shared/inventory/reconcile.ts'
+import ReconcilePanel, { type ConflictRow } from './ReconcilePanel.tsx'
 import { NoDataNotice, useSourceRows } from '../../shared/inventory/hooks.tsx'
 import { getCountSettings, getPeriodLines, listCountPeriods, listSkuPacks, listSkuTolerances } from '../../shared/inventory/repo.ts'
 import {
@@ -8,7 +10,7 @@ import {
   type DiffLevel, type PackAgg, type PackSpec, type Tolerance,
 } from '../../shared/inventory/pack.ts'
 import {
-  buildSheet, countLines, DEFAULT_OPTIONS, distinct, FLAG_TEXT, fmtDate, fmtQty, rackGroup,
+  buildSheet, countLines, DEFAULT_OPTIONS, distinct, FLAG_TEXT, fmtDate, fmtQty, rackGroup, sheetKey,
   type SheetGroup, type SheetLine, type SheetOptions,
 } from '../../shared/inventory/sheet.ts'
 import { Button, Card, downloadBlob, Field, inputClass, Notice, printPage, useLoad, usePersisted } from '../../shared/ui/ui.tsx'
@@ -240,8 +242,16 @@ export default function InventoryCheckPage() {
   const [periodSel, setPeriodSel] = useState<{ source: number | undefined; id: number | null | undefined }>({ source: undefined, id: undefined })
   // Mặc định: kỳ mở của nguồn; "Không có" nếu chưa có (id = null).
   const periodId = periodSel.source === data.source?.id && periodSel.id !== undefined ? periodSel.id : (openPeriod?.id ?? null)
-  const snap = useLoad(() => (periodId === null ? Promise.resolve(null) : Promise.all([getPeriodLines(periodId), listPeriodParts(periodId)])), [periodId])
+  // Phần đếm đã áp lựa chọn đối chiếu (để tính tổng) + mọi phần và lựa chọn (để tìm vị trí trùng).
+  const snap = useLoad(() => (periodId === null ? Promise.resolve(null)
+    : Promise.all([getPeriodLines(periodId), listPeriodParts(periodId), listPeriodParts(periodId, null, { raw: true }), listCellDecisions(periodId)])), [periodId])
   const periodData = periodId === null ? null : (snap.data ?? null)
+  const conflicts = useMemo((): ConflictRow[] => {
+    if (!periodData) return []
+    const [snapLines, , raw, decisions] = periodData
+    const lineOf = new Map(snapLines.map((l) => [l.origin_lot_id, l]))
+    return findLocationConflicts(raw, decisions).map((c) => ({ ...c, sku: lineOf.get(c.origin_lot_id)?.sku ?? raw.find((p) => p.origin_lot_id === c.origin_lot_id)?.sku ?? '', description: lineOf.get(c.origin_lot_id)?.description ?? '' }))
+  }, [periodData])
 
   // Kỳ kiểm: dựng từ ảnh chụp; dòng "ngoài file" nằm cuối. Không có kỳ: dựng từ tồn hiện tại.
   const { groups, counts, notes, packs } = useMemo((): { groups: SheetGroup[]; counts: Counts; notes: Notes; packs?: Map<string, PackAgg> } => {
@@ -258,8 +268,17 @@ export default function InventoryCheckPage() {
     // Kiểm mù: không điền số đếm, chênh lệch, tóm tắt.
     if (prefs.blind) return { groups: gs, counts: noCounts, notes: noNotes }
     const pc = periodCounts(all, parts, prefs.merge)
+    // Vị trí nhiều người đếm chưa đối chiếu: ghi rõ ở cột Ghi chú (cả khi in).
+    for (const c of conflicts) {
+      if (c.decision) continue
+      const r = all.find((x) => x.id === c.origin_lot_id)
+      if (!r) continue
+      const k = sheetKey(r, prefs.merge)
+      const prev = pc.notes.get(k)
+      pc.notes.set(k, [`CẦN ĐỐI CHIẾU ${c.location || '(không vị trí)'}`, prev].filter(Boolean).join(' · '))
+    }
     return { groups: gs, counts: pc.counts, notes: pc.notes, packs: periodPacks(all, parts, prefs.merge) }
-  }, [periodData, data.rows, data.uomOf, data.source?.id, data.source?.period, sourcePeriods, periodId, filters, prefs.merge, prefs.blind]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [periodData, conflicts, data.rows, data.uomOf, data.source?.id, data.source?.period, sourcePeriods, periodId, filters, prefs.merge, prefs.blind]) // eslint-disable-line react-hooks/exhaustive-deps
   const lines = countLines(groups)
   const packCfg = useLoad(() => Promise.all([getCountSettings(), listSkuPacks(), listSkuTolerances()]), [])
   const pv = useMemo<PackView>(() => {
@@ -345,6 +364,7 @@ export default function InventoryCheckPage() {
           </div>
           <p className="text-sm text-slate-500">Muốn lưu PDF: bấm In rồi chọn máy in “Lưu thành PDF”. Chọn khổ A4, lề mặc định.</p>
         </Card>
+        {periodId !== null && <ReconcilePanel periodId={periodId} conflicts={conflicts} onChanged={snap.reload} />}
         {data.loading && <Notice>Đang tải…</Notice>}
         {!data.loading && lines === 0 && <Notice kind="warn">Không có dòng nào khớp bộ lọc.</Notice>}
       </div>
